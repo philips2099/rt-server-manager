@@ -2,7 +2,7 @@
 
 use windows_sys::Win32::Foundation::RECT;
 use windows_sys::Win32::Graphics::Gdi::{
-    DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HDC,
+    DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HDC,
 };
 
 use crate::backup::BackupEntry;
@@ -397,7 +397,7 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
         left: body.left,
         top: note_top,
         right: body.right,
-        bottom: note_top + scale(170, context.dpi),
+        bottom: (note_top + scale(260, context.dpi)).min(body.bottom),
     };
     let text_area = draw_card(hdc, note_area, theme, context, "运行日志");
     if context.recent_logs.is_empty() {
@@ -428,7 +428,7 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
                 area,
                 context.fonts.small(),
                 theme.text_secondary,
-                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX,
+                DT_LEFT | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
             );
         }
     }

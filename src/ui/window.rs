@@ -2,6 +2,7 @@
 
 use std::path::PathBuf;
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::app::actions;
 use crate::app::orchestrator::EnvOutcome;
@@ -35,36 +36,46 @@ use crate::ui::sites_page::{self, SiteAction};
 use crate::ui::theme::Theme;
 use crate::ui::tray;
 use crate::ui::{FontSet, controls, navigation, scale};
-use windows_sys::Win32::Foundation::{HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM,
+};
 use windows_sys::Win32::Graphics::Gdi::ScreenToClient;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
     DT_VCENTER, EndPaint, HDC, InvalidateRect, PAINTSTRUCT, UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::CreateMutexW;
 use windows_sys::Win32::UI::HiDpi::{GetDpiForSystem, GetDpiForWindow};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, HICON, IDC_ARROW, IDI_APPLICATION,
-    IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadIconW, LoadImageW, MINMAXINFO, MSG,
-    PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
-    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_CLOSE,
-    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW,
-    WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
+    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, HICON, IDC_ARROW,
+    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadIconW, LoadImageW,
+    MINMAXINFO, MSG, PostQuitMessage, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE,
+    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
+    SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE,
+    WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
+    WS_OVERLAPPEDWINDOW,
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.1";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.2";
+const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
 const TIMER_LOG: usize = 2;
+const TIMER_BLINK: usize = 3;
 const LOG_REFRESH_MIN_MS: u32 = 300;
 const LOG_REFRESH_MAX_MS: u32 = 5_000;
 const MONITOR_INTERVAL_MS: u32 = 2_000;
+const BLINK_INTERVAL_MS: u32 = 550;
+
+/// 绿色圆点闪烁状态：true 表示当前处于「显示」相位。
+static BLINK_ON: AtomicBool = AtomicBool::new(true);
 
 const DEFAULT_CLIENT_WIDTH: i32 = 1040;
 const DEFAULT_CLIENT_HEIGHT: i32 = 700;
@@ -114,6 +125,8 @@ struct Snapshot {
     config: AppConfig,
     outcome: ConfigLoadOutcome,
     service_text: String,
+    running: bool,
+    blink_on: bool,
     php_versions: Vec<PhpVersion>,
     fastcgi: Vec<FastCgiInstance>,
     selected_php: Option<String>,
@@ -130,6 +143,10 @@ struct Snapshot {
 }
 
 pub fn run() -> AppResult<()> {
+    if !acquire_single_instance() {
+        return Ok(());
+    }
+
     platform::enable_dpi_awareness();
     platform::init_com();
 
@@ -169,6 +186,7 @@ pub fn run() -> AppResult<()> {
         UpdateWindow(hwnd);
         SetTimer(hwnd, TIMER_MONITOR, MONITOR_INTERVAL_MS, None);
         SetTimer(hwnd, TIMER_LOG, interval, None);
+        SetTimer(hwnd, TIMER_BLINK, BLINK_INTERVAL_MS, None);
     }
 
     let tooltip =
@@ -179,6 +197,30 @@ pub fn run() -> AppResult<()> {
     }
 
     message_loop()
+}
+
+/// 单实例保护：已有实例在运行时激活其主窗口并返回 false。
+fn acquire_single_instance() -> bool {
+    let name = platform::wide(INSTANCE_MUTEX);
+    let handle = unsafe { CreateMutexW(ptr::null_mut(), 0, name.as_ptr()) };
+    if handle.is_null() {
+        return true;
+    }
+    let error = unsafe { GetLastError() };
+    if error != ERROR_ALREADY_EXISTS {
+        // 句柄有意不调用 CloseHandle：随进程退出由系统回收，用于全程保持单实例。
+        return true;
+    }
+
+    let class_name = platform::wide(WINDOW_CLASS);
+    let existing = unsafe { FindWindowW(class_name.as_ptr(), ptr::null()) };
+    if !existing.is_null() {
+        unsafe {
+            ShowWindow(existing, SW_RESTORE);
+            SetForegroundWindow(existing);
+        }
+    }
+    false
 }
 
 /// 加载 exe 内嵌的猫头图标（资源 ID 1）；失败时回退到系统默认应用图标。
@@ -237,14 +279,29 @@ fn create_main_window(instance: HINSTANCE) -> AppResult<HWND> {
         AdjustWindowRectEx(&mut frame, WS_OVERLAPPEDWINDOW, 0, 0);
     }
 
+    // 首次启动时在屏幕工作区内居中显示。
+    let mut work = RECT::default();
+    let got_work_area =
+        unsafe { SystemParametersInfoW(SPI_GETWORKAREA, 0, &mut work as *mut RECT as *mut _, 0) };
+    let (x, y) = if got_work_area != 0 {
+        let width = frame.right - frame.left;
+        let height = frame.bottom - frame.top;
+        (
+            work.left + ((work.right - work.left) - width) / 2,
+            work.top + ((work.bottom - work.top) - height) / 2,
+        )
+    } else {
+        (CW_USEDEFAULT, CW_USEDEFAULT)
+    };
+
     let hwnd = unsafe {
         CreateWindowExW(
             0,
             class_name.as_ptr(),
             title.as_ptr(),
             WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
+            x,
+            y,
             frame.right - frame.left,
             frame.bottom - frame.top,
             ptr::null_mut(),
@@ -341,10 +398,10 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_TIMER => {
-            if wparam == TIMER_LOG {
-                on_log_timer(hwnd);
-            } else {
-                on_monitor_timer(hwnd);
+            match wparam {
+                TIMER_LOG => on_log_timer(hwnd),
+                TIMER_BLINK => on_blink_timer(hwnd),
+                _ => on_monitor_timer(hwnd),
             }
             0
         }
@@ -464,7 +521,17 @@ fn render(hwnd: HWND, target: HDC) {
             log_dropped,
             log_lines,
             log_scroll: state.logs.scroll,
-            recent_logs: logs::tail_lines(state.paths.base_dir(), 6),
+            recent_logs: {
+                // 只保留配置检测、服务启停与异常信息，切换页面等界面日志不展示。
+                let mut lines: Vec<String> = logs::tail_lines(state.paths.base_dir(), 60)
+                    .into_iter()
+                    .filter(|line| !line.contains("切换到页面"))
+                    .collect();
+                if lines.len() > 16 {
+                    lines.drain(..lines.len() - 16);
+                }
+                lines
+            },
             hover_diagnosis_action: state.ui.hover_diagnosis_action(),
             diag_items: state
                 .diagnosis
@@ -498,6 +565,8 @@ fn render(hwnd: HWND, target: HDC) {
             config: state.config.clone(),
             outcome: state.config_outcome.clone(),
             service_text: state.service_status_text(),
+            running: state.nginx.is_some() || !state.fastcgi.is_empty(),
+            blink_on: BLINK_ON.load(Ordering::Relaxed),
             php_versions: state.php_versions.clone(),
             fastcgi: state.fastcgi.clone(),
             selected_php: state.selected_php.clone(),
@@ -606,12 +675,14 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
     );
 
     let padding = scale(16, snapshot.dpi);
-    let third = (status.right - status.left) / 3;
+    let width = status.right - status.left;
+    let left_right = status.left + width * 42 / 100;
+    let middle_right = status.left + width * 76 / 100;
 
     let left = RECT {
         left: status.left + padding,
         top: status.top,
-        right: status.left + third,
+        right: left_right,
         bottom: status.bottom,
     };
     controls::draw_text(
@@ -620,24 +691,26 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
         left,
         snapshot.fonts.small(),
         theme.status_text,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
     );
 
-    // 有服务在运行时，在「运行中」后面加一个绿色圆点。
-    if let Some(index) = snapshot.service_text.find("运行中") {
-        let prefix = &snapshot.service_text[..index + "运行中".len()];
-        let (width, _) = controls::text_size(hdc, prefix, snapshot.fonts.small());
-        let diameter = scale(8, snapshot.dpi).max(6);
-        let center_x = left.left + width + scale(5, snapshot.dpi) + diameter / 2;
-        let center_y = (status.top + status.bottom) / 2;
-        let dot = controls::rect(
-            center_x - diameter / 2,
-            center_y - diameter / 2,
-            center_x - diameter / 2 + diameter,
-            center_y - diameter / 2 + diameter,
-        );
-        if dot.right < left.right {
-            controls::fill_ellipse(hdc, &dot, theme.success);
+    // 有服务在运行时，在「运行中」后面绘制闪烁的绿色圆点。
+    if snapshot.running && snapshot.blink_on {
+        if let Some(index) = snapshot.service_text.find("运行中") {
+            let prefix = &snapshot.service_text[..index + "运行中".len()];
+            let (width, _) = controls::text_size(hdc, prefix, snapshot.fonts.small());
+            let diameter = scale(8, snapshot.dpi).max(6);
+            let center_x = left.left + width + scale(5, snapshot.dpi) + diameter / 2;
+            let center_y = (status.top + status.bottom) / 2;
+            let dot = controls::rect(
+                center_x - diameter / 2,
+                center_y - diameter / 2,
+                center_x - diameter / 2 + diameter,
+                center_y - diameter / 2 + diameter,
+            );
+            if dot.right < left.right {
+                controls::fill_ellipse(hdc, &dot, theme.success);
+            }
         }
     }
 
@@ -648,9 +721,9 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
         theme.text_muted
     };
     let middle = RECT {
-        left: status.left + third,
+        left: left_right,
         top: status.top,
-        right: status.right - third,
+        right: middle_right,
         bottom: status.bottom,
     };
     controls::draw_text(
@@ -663,7 +736,7 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
     );
 
     let right = RECT {
-        left: status.right - third,
+        left: middle_right,
         top: status.top,
         right: status.right - padding,
         bottom: status.bottom,
@@ -940,7 +1013,18 @@ fn switch_page(hwnd: HWND, page: NavPage) {
             actions::refresh_backups(state);
         }
     });
-    logs::info(format!("切换到页面：{}", page.title()));
+    invalidate(hwnd);
+}
+
+/// 闪烁定时器：服务运行中时切换绿点相位并重绘。
+fn on_blink_timer(hwnd: HWND) {
+    let running = state::with_state(|state| state.nginx.is_some() || !state.fastcgi.is_empty())
+        .unwrap_or(false);
+    if !running {
+        BLINK_ON.store(true, Ordering::Relaxed);
+        return;
+    }
+    BLINK_ON.fetch_xor(true, Ordering::Relaxed);
     invalidate(hwnd);
 }
 
