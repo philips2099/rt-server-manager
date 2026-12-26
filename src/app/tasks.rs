@@ -103,6 +103,10 @@ pub enum TaskResult {
         name: String,
         ok: bool,
     },
+    /// 退出流程：后台停止服务结束，UI 线程据此关闭窗口。
+    ExitReady {
+        result: Result<String, String>,
+    },
     Diagnosis(Report),
 }
 
@@ -395,6 +399,20 @@ pub fn spawn_env_job(hwnd: HWND, plan: EnvPlan, mode: EnvMode) {
             hwnd_value as HWND,
             TaskResult::Environment { mode, outcome },
         );
+    });
+}
+
+/// 退出 RT 前在工作线程停止已移出状态的 RT 管理实例，完成后通知 UI 线程关闭窗口。
+pub fn spawn_exit_stop(hwnd: HWND, nginx: Option<NginxInstance>, php: Vec<FastCgiInstance>) {
+    let hwnd_value = hwnd as isize;
+    thread::spawn(move || {
+        let (stopped, errors) = crate::app::actions::stop_instances(nginx.as_ref(), &php);
+        let result = if errors.is_empty() {
+            Ok(format!("已停止 {stopped} 个 RT 管理的服务，正在退出 RT"))
+        } else {
+            Err(errors.join("；"))
+        };
+        post(hwnd_value as HWND, TaskResult::ExitReady { result });
     });
 }
 

@@ -58,7 +58,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.1";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
 const TIMER_LOG: usize = 2;
@@ -1386,32 +1386,86 @@ fn open_default_site(hwnd: HWND) {
     }
 }
 
-/// 退出流程：按配置停止 RT 管理的服务，移除托盘图标后销毁窗口。
+/// 退出流程：确认 → 按配置在后台停止 RT 管理的服务 → 移除托盘图标并销毁窗口。
 fn request_exit(hwnd: HWND) {
-    let (stop_services, running) = state::with_state(|state| {
+    let (busy, stop_services, running, services) = state::with_state(|state| {
+        let mut services = Vec::new();
+        if let Some(instance) = state.nginx.as_ref() {
+            services.push(format!(
+                "Nginx {}（PID {}）",
+                instance.version_name, instance.identity.pid
+            ));
+        }
+        for instance in &state.fastcgi {
+            let name = state
+                .php_by_id(&instance.version_id)
+                .map(|version| version.name.clone())
+                .unwrap_or_else(|| instance.version_id.clone());
+            services.push(format!(
+                "PHP {name}（PID {}，端口 {}）",
+                instance.identity.pid, instance.port
+            ));
+        }
         (
+            state.busy,
             state.config.stop_services_on_exit,
             state.nginx.is_some() || !state.fastcgi.is_empty(),
+            services.join("\n"),
         )
     })
-    .unwrap_or((false, false));
+    .unwrap_or((false, false, false, String::new()));
 
-    unsafe {
-        ShowWindow(hwnd, SW_HIDE);
+    if busy {
+        logs::warn("退出 RT：后台任务仍在执行，已取消退出");
+        state::with_state(|state| {
+            state.set_status("正在执行服务操作，请等待完成后再退出".to_string())
+        });
+        invalidate(hwnd);
+        dialogs::info(hwnd, "退出 RT", "正在执行服务操作，请等待完成后再退出。");
+        return;
     }
 
-    if stop_services && running {
+    let text = if !running {
+        "当前没有运行中的服务。\n\n确定退出 RT 吗？".to_string()
+    } else if stop_services {
+        format!(
+            "退出 RT 前将停止以下 RT 管理的服务：\n\n{services}\n\n外部启动的进程不受影响。\n\n确定退出吗？"
+        )
+    } else {
+        format!(
+            "当前设置为「退出 RT 时不停止服务」：\n\n{services}\n\n退出后这些服务会继续运行，但 RT 不再提供状态监控与管理。\n\n确定退出吗？"
+        )
+    };
+
+    if !dialogs::confirm(hwnd, "退出 RT", &text) {
+        logs::info("退出 RT：用户取消");
+        return;
+    }
+
+    if running && stop_services {
+        let (nginx, php) =
+            state::with_state(|state| (state.nginx.take(), std::mem::take(&mut state.fastcgi)))
+                .unwrap_or((None, Vec::new()));
         logs::info("退出 RT：正在停止 RT 管理的服务");
-        let outcome = state::with_state(actions::stop_managed_services);
-        match outcome {
-            Some(Ok(message)) => logs::info(message),
-            Some(Err(error)) => logs::warn(format!("退出前停止服务失败：{error}")),
-            None => {}
+        state::with_state(|state| {
+            state.busy = true;
+            state.set_status("正在停止服务并退出…".to_string());
+        });
+        unsafe {
+            ShowWindow(hwnd, SW_HIDE);
         }
-    } else if running {
-        logs::info("退出 RT：按设置保留服务继续运行");
+        tasks::spawn_exit_stop(hwnd, nginx, php);
+        return;
     }
 
+    if running {
+        logs::info("退出 RT：按设置保留服务继续运行，RT 不再监控");
+    }
+    finish_exit(hwnd);
+}
+
+/// 移除托盘图标并销毁窗口，触发消息循环退出。
+fn finish_exit(hwnd: HWND) {
     tray::remove(hwnd);
     unsafe {
         DestroyWindow(hwnd);
@@ -2294,6 +2348,7 @@ fn drain_tasks(hwnd: HWND) {
     if results.is_empty() {
         return;
     }
+    let mut exit_after = false;
     for result in results {
         match result {
             TaskResult::Detected {
@@ -2336,10 +2391,20 @@ fn drain_tasks(hwnd: HWND) {
                     ))
                 });
             }
+            TaskResult::ExitReady { result } => {
+                match result {
+                    Ok(message) => logs::info(message),
+                    Err(error) => logs::warn(format!("退出前停止服务失败：{error}")),
+                }
+                exit_after = true;
+            }
             TaskResult::Diagnosis(report) => handle_diagnosis(hwnd, report),
         }
     }
     invalidate(hwnd);
+    if exit_after {
+        finish_exit(hwnd);
+    }
 }
 
 fn handle_sites_saved(

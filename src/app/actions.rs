@@ -718,37 +718,29 @@ pub fn save_sites_after_env(state: &mut AppState, sites: Vec<Site>) {
     state.sites = sites;
 }
 
-/// 退出 RT 前同步停止 RT 管理的服务（不影响外部进程）。
-pub fn stop_managed_services(state: &mut AppState) -> Result<String, String> {
+/// 退出 RT 前停止给定的 RT 管理实例（不影响外部进程）；单步失败只收集错误，继续处理其余实例。
+pub fn stop_instances(
+    nginx: Option<&crate::nginx::runtime::NginxInstance>,
+    php: &[fastcgi::FastCgiInstance],
+) -> (usize, Vec<String>) {
     let mut stopped = 0usize;
     let mut errors = Vec::new();
 
-    if let Some(instance) = state.nginx.take() {
-        match nginx_runtime::stop(&instance) {
+    if let Some(instance) = nginx {
+        match nginx_runtime::stop(instance) {
             Ok(_) => stopped += 1,
-            Err(error) => {
-                errors.push(format!("停止 Nginx 失败：{error}"));
-                state.nginx = Some(instance);
-            }
+            Err(error) => errors.push(format!("停止 Nginx 失败：{error}")),
         }
     }
 
-    let instances: Vec<_> = state.fastcgi.drain(..).collect();
-    for instance in instances {
-        match fastcgi::stop(&instance) {
+    for instance in php {
+        match fastcgi::stop(instance) {
             Ok(_) => stopped += 1,
-            Err(error) => {
-                errors.push(format!("停止 {} 失败：{error}", instance.version_id));
-                state.fastcgi.push(instance);
-            }
+            Err(error) => errors.push(format!("停止 {} 失败：{error}", instance.version_id)),
         }
     }
 
-    if errors.is_empty() {
-        Ok(format!("已停止 {stopped} 个 RT 管理的服务"))
-    } else {
-        Err(errors.join("；"))
-    }
+    (stopped, errors)
 }
 
 /// 设置项切换。
