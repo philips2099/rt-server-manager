@@ -58,7 +58,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.0";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
 const TIMER_LOG: usize = 2;
@@ -670,7 +670,7 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
     };
     controls::draw_text(
         hdc,
-        "RT Server Manager 1.0",
+        WINDOW_TITLE,
         right,
         snapshot.fonts.small(),
         theme.text_muted,

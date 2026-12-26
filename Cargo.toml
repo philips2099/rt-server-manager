@@ -1,8 +1,8 @@
 [package]
 name = "rt-server-manager"
-version = "0.1.0"
+version = "1.1.0"
 edition = "2024"
-description = "RT Server Manager 1.0 - Windows 本地 PHP + Nginx 环境管理工具"
+description = "RT Server Manager 1.1 - Windows 本地 PHP + Nginx 环境管理工具"
 publish = false
 
 [[bin]]
