@@ -50,6 +50,17 @@ impl PhpVersion {
     }
 }
 
+/// 列表顺序：默认版本置顶，其余按版本号从新到旧。
+pub fn sort_versions(versions: &mut [PhpVersion], default_id: Option<&str>) {
+    versions.sort_by(|left, right| {
+        let left_default = Some(left.id.as_str()) == default_id;
+        let right_default = Some(right.id.as_str()) == default_id;
+        right_default
+            .cmp(&left_default)
+            .then_with(|| crate::core::validation::compare_version(&right.version, &left.version))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -101,5 +112,23 @@ mod tests {
         let version: PhpVersion = serde_json::from_str(json).expect("应能解析");
         assert_eq!(version.fastcgi_host, "127.0.0.1");
         assert!(version.enabled);
+    }
+
+    #[test]
+    fn sort_puts_default_first_then_newest() {
+        let mut older = sample(Some(false));
+        older.id = "php-82".to_string();
+        older.version = "8.2.37".to_string();
+        let mut newer = sample(Some(false));
+        newer.id = "php-83".to_string();
+        newer.version = "8.3.12".to_string();
+        let mut default = sample(Some(false));
+        default.id = "php-81".to_string();
+        default.version = "8.1.31".to_string();
+
+        let mut versions = vec![older, newer, default];
+        sort_versions(&mut versions, Some("php-81"));
+        let ids: Vec<&str> = versions.iter().map(|item| item.id.as_str()).collect();
+        assert_eq!(ids, vec!["php-81", "php-83", "php-82"]);
     }
 }

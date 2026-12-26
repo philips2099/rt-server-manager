@@ -88,6 +88,17 @@ impl EnvOutcome {
 /// 具体进程操作，生产实现调用 PHP / Nginx 运行时，测试实现记录调用顺序。
 pub trait EnvActions {
     fn start_php(&mut self, version: &PhpVersion) -> Result<FastCgiInstance, String>;
+
+    /// 批量启动 PHP FastCGI，结果顺序与入参一致。
+    ///
+    /// 默认实现串行调用 [`Self::start_php`]，便于测试；生产实现覆盖为并行启动。
+    fn start_php_many(&mut self, versions: &[PhpVersion]) -> Vec<Result<FastCgiInstance, String>> {
+        versions
+            .iter()
+            .map(|version| self.start_php(version))
+            .collect()
+    }
+
     fn stop_php(&mut self, instance: &FastCgiInstance) -> Result<(), String>;
     fn refresh_site(
         &mut self,
@@ -103,19 +114,31 @@ pub trait EnvActions {
     fn ensure_nginx_layout(&mut self, nginx: &NginxVersion) -> Result<String, String>;
     /// 启动前把已停用站点残留的 `.conf` 改名为 `.conf.bak`。
     fn deactivate_site(&mut self, site: &Site, nginx: &NginxVersion) -> Result<Site, String>;
+    /// 每个步骤完成时回调，用于向界面实时推送进度；默认不做任何事。
+    fn progress(&mut self, _step: &Step) {}
 }
 
-/// 一键启动：PHP → 站点配置刷新 → Nginx；任一步失败则回滚本次启动的 PHP 进程。
+/// 记录一个步骤并实时上报进度。
+fn push_step(steps: &mut Vec<Step>, actions: &mut dyn EnvActions, step: Step) {
+    actions.progress(&step);
+    steps.push(step);
+}
+
+/// 一键启动：PHP（并行）→ 站点配置刷新 → Nginx；任一步失败则回滚本次启动的 PHP 进程。
 pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
     let mut steps = Vec::new();
     let mut fastcgi = plan.running_php.clone();
     let mut sites = plan.sites.clone();
 
     let Some(nginx_version) = plan.nginx_version.clone() else {
-        steps.push(Step::failed(
-            "检查 Nginx 版本",
-            "没有可用的 Nginx 版本登记，请先在 Nginx 管理页添加并设置默认版本",
-        ));
+        push_step(
+            &mut steps,
+            actions,
+            Step::failed(
+                "检查 Nginx 版本",
+                "没有可用的 Nginx 版本登记，请先在 Nginx 管理页添加并设置默认版本",
+            ),
+        );
         return EnvOutcome {
             steps,
             fastcgi,
@@ -123,15 +146,27 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
             sites,
         };
     };
-    steps.push(Step::ok(
-        format!("检查 Nginx 版本：{}", nginx_version.name),
-        nginx_version.root.clone(),
-    ));
+    push_step(
+        &mut steps,
+        actions,
+        Step::ok(
+            format!("检查 Nginx 版本：{}", nginx_version.name),
+            nginx_version.root.clone(),
+        ),
+    );
 
     match actions.ensure_nginx_layout(&nginx_version) {
-        Ok(summary) => steps.push(Step::ok("检查 Nginx 目录布局", summary)),
+        Ok(summary) => push_step(
+            &mut steps,
+            actions,
+            Step::ok("检查 Nginx 目录布局", summary),
+        ),
         Err(error) => {
-            steps.push(Step::failed("检查 Nginx 目录布局", error));
+            push_step(
+                &mut steps,
+                actions,
+                Step::failed("检查 Nginx 目录布局", error),
+            );
             return EnvOutcome {
                 steps,
                 fastcgi,
@@ -143,10 +178,11 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
 
     let pruned = actions.prune_sites(&nginx_version, &plan.sites);
     if pruned > 0 {
-        steps.push(Step::ok(
-            "清理未登记的站点配置",
-            format!("已删除 {pruned} 个文件"),
-        ));
+        push_step(
+            &mut steps,
+            actions,
+            Step::ok("清理未登记的站点配置", format!("已删除 {pruned} 个文件")),
+        );
     }
 
     for site in plan.sites.iter().filter(|site| !site.enabled) {
@@ -157,7 +193,11 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
                 }
             }
             Err(error) => {
-                steps.push(Step::failed(format!("停用网站配置 {}", site.name), error));
+                push_step(
+                    &mut steps,
+                    actions,
+                    Step::failed(format!("停用网站配置 {}", site.name), error),
+                );
                 return EnvOutcome {
                     steps,
                     fastcgi,
@@ -168,31 +208,52 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
         }
     }
 
+    // 各版本 FastCGI 互不依赖：并行启动，总耗时从「各版本之和」降为「最慢的一个」。
+    let pending: Vec<PhpVersion> = plan
+        .php_versions
+        .iter()
+        .filter(|version| !fastcgi.iter().any(|item| item.version_id == version.id))
+        .cloned()
+        .collect();
     let mut started: Vec<FastCgiInstance> = Vec::new();
-    for version in &plan.php_versions {
-        if fastcgi.iter().any(|item| item.version_id == version.id) {
-            continue;
-        }
-        match actions.start_php(version) {
-            Ok(instance) => {
-                steps.push(Step::ok(
-                    format!("启动 PHP {}", version.name),
-                    format!("PID {}，端口 {}", instance.identity.pid, instance.port),
-                ));
-                fastcgi.push(instance.clone());
-                started.push(instance);
+    if !pending.is_empty() {
+        let results = actions.start_php_many(&pending);
+        let mut failure: Option<(String, String)> = None;
+        for (version, result) in pending.iter().zip(results) {
+            match result {
+                Ok(instance) => {
+                    push_step(
+                        &mut steps,
+                        actions,
+                        Step::ok(
+                            format!("启动 PHP {}", version.name),
+                            format!("PID {}，端口 {}", instance.identity.pid, instance.port),
+                        ),
+                    );
+                    started.push(instance);
+                }
+                Err(error) => {
+                    if failure.is_none() {
+                        failure = Some((version.name.clone(), error));
+                    }
+                }
             }
-            Err(error) => {
-                steps.push(Step::failed(format!("启动 PHP {}", version.name), error));
-                cleanup(&mut started, actions, &mut steps);
-                return EnvOutcome {
-                    steps,
-                    fastcgi: plan.running_php.clone(),
-                    nginx: plan.running_nginx.clone(),
-                    sites,
-                };
-            }
         }
+        if let Some((name, error)) = failure {
+            push_step(
+                &mut steps,
+                actions,
+                Step::failed(format!("启动 PHP {name}"), error),
+            );
+            cleanup(&mut started, actions, &mut steps);
+            return EnvOutcome {
+                steps,
+                fastcgi: plan.running_php.clone(),
+                nginx: plan.running_nginx.clone(),
+                sites,
+            };
+        }
+        fastcgi.extend(started.iter().cloned());
     }
 
     for site in plan.sites.iter().filter(|site| site.enabled) {
@@ -203,13 +264,17 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
                 .map(|instance| instance.port)
         });
         if site.php_version_id.is_some() && php_port.is_none() {
-            steps.push(Step::failed(
-                format!("更新网站配置 {}", site.name),
-                format!(
-                    "绑定的 PHP 版本 {} 未运行",
-                    site.php_version_id.clone().unwrap_or_default()
+            push_step(
+                &mut steps,
+                actions,
+                Step::failed(
+                    format!("更新网站配置 {}", site.name),
+                    format!(
+                        "绑定的 PHP 版本 {} 未运行",
+                        site.php_version_id.clone().unwrap_or_default()
+                    ),
                 ),
-            ));
+            );
             cleanup(&mut started, actions, &mut steps);
             return EnvOutcome {
                 steps,
@@ -223,16 +288,24 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
                 if let Some(entry) = sites.iter_mut().find(|entry| entry.id == updated.id) {
                     *entry = updated;
                 }
-                steps.push(Step::ok(
-                    format!("更新网站配置 {}", site.name),
-                    format!(
-                        "{} → http://{}:{}/",
-                        site.domain, site.domain, site.http_port
+                push_step(
+                    &mut steps,
+                    actions,
+                    Step::ok(
+                        format!("更新网站配置 {}", site.name),
+                        format!(
+                            "{} → http://{}:{}/",
+                            site.domain, site.domain, site.http_port
+                        ),
                     ),
-                ));
+                );
             }
             Err(error) => {
-                steps.push(Step::failed(format!("更新网站配置 {}", site.name), error));
+                push_step(
+                    &mut steps,
+                    actions,
+                    Step::failed(format!("更新网站配置 {}", site.name), error),
+                );
                 cleanup(&mut started, actions, &mut steps);
                 return EnvOutcome {
                     steps,
@@ -244,32 +317,83 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
         }
     }
 
-    match actions.start_nginx(&nginx_version) {
-        Ok(instance) => {
-            steps.push(Step::ok(
-                format!("启动 Nginx {}", nginx_version.name),
-                format!("PID {}", instance.identity.pid),
-            ));
-            EnvOutcome {
-                steps,
-                fastcgi,
-                nginx: Some(instance),
-                sites,
+    // Nginx 单实例：同一版本已在运行时直接复用，避免重复启动被判为外部实例而失败。
+    let nginx = match plan.running_nginx.clone() {
+        Some(existing) if existing.version_id == nginx_version.id => {
+            push_step(
+                &mut steps,
+                actions,
+                Step::ok(
+                    "检查 Nginx 运行状态",
+                    format!(
+                        "{} 已在运行，PID {}",
+                        existing.version_name, existing.identity.pid
+                    ),
+                ),
+            );
+            Some(existing)
+        }
+        previous => {
+            if let Some(existing) = previous.clone() {
+                match actions.stop_nginx(&existing) {
+                    Ok(()) => push_step(
+                        &mut steps,
+                        actions,
+                        Step::ok(
+                            format!("停止 Nginx {}", existing.version_name),
+                            format!("PID {}", existing.identity.pid),
+                        ),
+                    ),
+                    Err(error) => {
+                        push_step(
+                            &mut steps,
+                            actions,
+                            Step::failed(format!("停止 Nginx {}", existing.version_name), error),
+                        );
+                        return EnvOutcome {
+                            steps,
+                            fastcgi,
+                            nginx: previous,
+                            sites,
+                        };
+                    }
+                }
+            }
+            match actions.start_nginx(&nginx_version) {
+                Ok(instance) => {
+                    push_step(
+                        &mut steps,
+                        actions,
+                        Step::ok(
+                            format!("启动 Nginx {}", nginx_version.name),
+                            format!("PID {}", instance.identity.pid),
+                        ),
+                    );
+                    Some(instance)
+                }
+                Err(error) => {
+                    push_step(
+                        &mut steps,
+                        actions,
+                        Step::failed(format!("启动 Nginx {}", nginx_version.name), error),
+                    );
+                    cleanup(&mut started, actions, &mut steps);
+                    return EnvOutcome {
+                        steps,
+                        fastcgi: plan.running_php.clone(),
+                        nginx: plan.running_nginx.clone(),
+                        sites,
+                    };
+                }
             }
         }
-        Err(error) => {
-            steps.push(Step::failed(
-                format!("启动 Nginx {}", nginx_version.name),
-                error,
-            ));
-            cleanup(&mut started, actions, &mut steps);
-            EnvOutcome {
-                steps,
-                fastcgi: plan.running_php.clone(),
-                nginx: plan.running_nginx.clone(),
-                sites,
-            }
-        }
+    };
+
+    EnvOutcome {
+        steps,
+        fastcgi,
+        nginx,
+        sites,
     }
 }
 
@@ -282,34 +406,44 @@ pub fn stop_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
     if let Some(instance) = plan.running_nginx.clone() {
         match actions.stop_nginx(&instance) {
             Ok(()) => {
-                steps.push(Step::ok(
-                    "停止 Nginx",
-                    format!("PID {}", instance.identity.pid),
-                ));
+                push_step(
+                    &mut steps,
+                    actions,
+                    Step::ok("停止 Nginx", format!("PID {}", instance.identity.pid)),
+                );
                 nginx = None;
             }
-            Err(error) => steps.push(Step::failed("停止 Nginx", error)),
+            Err(error) => push_step(&mut steps, actions, Step::failed("停止 Nginx", error)),
         }
     }
 
     for instance in plan.running_php.iter().rev() {
         match actions.stop_php(instance) {
             Ok(()) => {
-                steps.push(Step::ok(
-                    format!("停止 PHP {}", instance.version_id),
-                    format!("PID {}，端口 {}", instance.identity.pid, instance.port),
-                ));
+                push_step(
+                    &mut steps,
+                    actions,
+                    Step::ok(
+                        format!("停止 PHP {}", instance.version_id),
+                        format!("PID {}，端口 {}", instance.identity.pid, instance.port),
+                    ),
+                );
                 fastcgi.retain(|item| item.identity.pid != instance.identity.pid);
             }
-            Err(error) => steps.push(Step::failed(
-                format!("停止 PHP {}", instance.version_id),
-                error,
-            )),
+            Err(error) => push_step(
+                &mut steps,
+                actions,
+                Step::failed(format!("停止 PHP {}", instance.version_id), error),
+            ),
         }
     }
 
     if steps.is_empty() {
-        steps.push(Step::ok("停止服务", "当前没有运行中的服务"));
+        push_step(
+            &mut steps,
+            actions,
+            Step::ok("停止服务", "当前没有运行中的服务"),
+        );
     }
 
     EnvOutcome {
@@ -351,14 +485,19 @@ fn cleanup(
 ) {
     for instance in started.iter().rev() {
         match actions.stop_php(instance) {
-            Ok(()) => steps.push(Step::ok(
-                format!("清理 PHP {}", instance.version_id),
-                format!("已停止 PID {}", instance.identity.pid),
-            )),
-            Err(error) => steps.push(Step::failed(
-                format!("清理 PHP {}", instance.version_id),
-                error,
-            )),
+            Ok(()) => push_step(
+                steps,
+                actions,
+                Step::ok(
+                    format!("清理 PHP {}", instance.version_id),
+                    format!("已停止 PID {}", instance.identity.pid),
+                ),
+            ),
+            Err(error) => push_step(
+                steps,
+                actions,
+                Step::failed(format!("清理 PHP {}", instance.version_id), error),
+            ),
         }
     }
     started.clear();
@@ -462,6 +601,7 @@ mod tests {
         fail_refresh: bool,
         fail_stop_php: Option<String>,
         next_pid: u32,
+        progress_count: usize,
     }
 
     impl FakeActions {
@@ -536,6 +676,10 @@ mod tests {
         fn deactivate_site(&mut self, site: &Site, _nginx: &NginxVersion) -> Result<Site, String> {
             self.log.push("deactivate_site".to_string());
             Ok(site.clone())
+        }
+
+        fn progress(&mut self, _step: &Step) {
+            self.progress_count += 1;
         }
     }
 
@@ -699,6 +843,55 @@ mod tests {
         assert_eq!(actions.log[0], "stop_nginx");
         assert!(actions.log.contains(&"start_nginx nginx-116".to_string()));
         assert!(outcome.nginx.is_some());
+    }
+
+    #[test]
+    fn already_running_nginx_is_reused_instead_of_started() {
+        let mut p = plan();
+        p.running_nginx = Some(nginx_instance(900));
+        let mut actions = FakeActions::new();
+        let outcome = start_all(&p, &mut actions);
+        assert!(outcome.succeeded());
+        assert!(
+            !actions
+                .log
+                .iter()
+                .any(|item| item.starts_with("start_nginx"))
+        );
+        assert!(!actions.log.contains(&"stop_nginx".to_string()));
+        assert_eq!(
+            outcome.nginx.as_ref().map(|item| item.identity.pid),
+            Some(900)
+        );
+    }
+
+    #[test]
+    fn switching_running_version_stops_previous_first() {
+        let mut p = plan();
+        let mut running = nginx_instance(901);
+        running.version_id = "nginx-old".to_string();
+        p.running_nginx = Some(running);
+        let mut actions = FakeActions::new();
+        let outcome = start_all(&p, &mut actions);
+        assert!(outcome.succeeded());
+        let stop_index = actions
+            .log
+            .iter()
+            .position(|item| item == "stop_nginx")
+            .expect("应先停止旧实例");
+        let start_index = actions
+            .log
+            .iter()
+            .position(|item| item == "start_nginx nginx-116")
+            .expect("应启动目标版本");
+        assert!(stop_index < start_index);
+    }
+
+    #[test]
+    fn every_step_is_reported_as_progress() {
+        let mut actions = FakeActions::new();
+        let outcome = start_all(&plan(), &mut actions);
+        assert_eq!(actions.progress_count, outcome.steps.len());
     }
 
     #[test]

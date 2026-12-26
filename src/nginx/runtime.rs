@@ -17,7 +17,8 @@ use crate::process::{self, ProcessIdentity};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(150);
+/// PID 文件与进程退出的检测间隔；本机文件与句柄查询开销很低，用细粒度换取更短延迟。
+const POLL_INTERVAL: Duration = Duration::from_millis(40);
 const OUTPUT_LIMIT: usize = 2_000;
 
 /// RT 启动并管理的 Nginx 实例。PID 必须结合身份信息使用。

@@ -116,9 +116,15 @@ pub fn ensure_layout(
 struct Prepared {
     site: Site,
     site_conf: PathBuf,
-    main_conf: PathBuf,
-    original_main: String,
     site_backup: Option<PathBuf>,
+    /// 本次是否真的改写了站点配置；未改写时回滚不得删除既有文件。
+    wrote: bool,
+}
+
+/// 读取 Nginx 主配置文本（一键启动时只读一次，供所有站点复用）。
+pub fn read_main_config(path: &Path) -> Result<String, String> {
+    std::fs::read_to_string(path)
+        .map_err(|error| format!("读取 Nginx 主配置失败（{}）：{error}", path.display()))
 }
 
 /// 启用（或重新生成）站点配置。调用方需保证 Nginx 正在运行。
@@ -128,10 +134,12 @@ pub fn enable(
     php: Option<(&PhpVersion, &FastCgiInstance)>,
     backup_dir: &Path,
 ) -> Result<Site, String> {
+    let main_text = read_main_config(Path::new(&nginx.config_file))?;
     let prepared = prepare(
         site,
         &nginx.root,
         &nginx.config_file,
+        &main_text,
         php.map(|(_, instance)| instance.port),
         backup_dir,
     )?;
@@ -158,13 +166,23 @@ pub fn enable(
 }
 
 /// 一键启动流程使用：只生成 / 更新配置，不测试、不重载。
-pub fn refresh(
+///
+/// 主配置文本由调用方提供（一键启动只读一次），避免逐站点重复读盘。
+pub fn refresh_with(
     site: &Site,
     nginx: &NginxVersion,
+    main_text: &str,
     php_port: Option<u16>,
     backup_dir: &Path,
 ) -> Result<Site, String> {
-    let prepared = prepare(site, &nginx.root, &nginx.config_file, php_port, backup_dir)?;
+    let prepared = prepare(
+        site,
+        &nginx.root,
+        &nginx.config_file,
+        main_text,
+        php_port,
+        backup_dir,
+    )?;
     logs::info(format!(
         "已刷新网站配置：{}（{}）",
         prepared.site.name,
@@ -228,7 +246,15 @@ pub fn enable_offline(
     php_port: Option<u16>,
     backup_dir: &Path,
 ) -> Result<Site, String> {
-    let prepared = prepare(site, &nginx.root, &nginx.config_file, php_port, backup_dir)?;
+    let main_text = read_main_config(Path::new(&nginx.config_file))?;
+    let prepared = prepare(
+        site,
+        &nginx.root,
+        &nginx.config_file,
+        &main_text,
+        php_port,
+        backup_dir,
+    )?;
     logs::info(format!(
         "网站已启用：{}（{}），Nginx 未运行，启动后生效",
         prepared.site.name,
@@ -397,6 +423,7 @@ fn prepare(
     site: &Site,
     nginx_root: &str,
     main_conf: &str,
+    main_text: &str,
     php_port: Option<u16>,
     backup_dir: &Path,
 ) -> Result<Prepared, String> {
@@ -417,22 +444,11 @@ fn prepare(
 
     let site_conf = generator::vhost_file(root_path, &site.domain);
     let disabled_conf = generator::vhost_disabled_file(root_path, &site.domain);
-    let main_conf = PathBuf::from(main_conf);
-    let original_main = std::fs::read_to_string(&main_conf)
-        .map_err(|error| format!("读取 Nginx 主配置失败（{}）：{error}", main_conf.display()))?;
     // 主配置只在登记 Nginx 版本时生成，运行期只做校验，不覆盖用户改动。
-    if !has_vhosts_include(&original_main) {
+    if !has_vhosts_include(main_text) {
         return Err(format!(
-            "Nginx 主配置未挂载 vhosts/*.conf（{}）。\n请在 http 块加入 include vhosts/*.conf; 或重新登记该 Nginx 版本。",
-            main_conf.display()
+            "Nginx 主配置未挂载 vhosts/*.conf（{main_conf}）。\n请在 http 块加入 include vhosts/*.conf; 或重新登记该 Nginx 版本。"
         ));
-    }
-
-    let site_backup =
-        backup::backup_file(&site_conf, backup_dir, SITE_CONF_BACKUP_TAG).unwrap_or(None);
-    if disabled_conf.exists() {
-        let _ = backup::backup_file(&disabled_conf, backup_dir, SITE_CONF_BACKUP_TAG);
-        let _ = std::fs::remove_file(&disabled_conf);
     }
 
     // fastcgi_params 位于 Nginx 的 conf 目录，使用绝对路径避免 include 解析差异。
@@ -448,33 +464,51 @@ fn prepare(
     updated.config_file = site_conf.display().to_string();
     updated.access_log = generator::access_log_name(&site.domain);
     updated.error_log = generator::error_log_name(&site.domain);
-    updated.updated_at = logs::timestamp_seconds();
 
     let content = generator::render(&updated, php_port, &params_target);
-    if let Err(error) = core_config::write_text_atomic(&site_conf, &content) {
-        rollback(&Prepared {
-            site: updated.clone(),
-            site_conf: site_conf.clone(),
-            main_conf: main_conf.clone(),
-            original_main: original_main.clone(),
-            site_backup: site_backup.clone(),
-        });
-        return Err(format!(
-            "写入站点配置失败（{}）：{error}",
-            site_conf.display()
-        ));
+    // 配置内容未变化时跳过备份与写入：重复一键启动不再产生无意义的磁盘写入，
+    // 也不再快速消耗 config/backup 中的自动备份配额。
+    let unchanged = std::fs::read_to_string(&site_conf)
+        .map(|existing| existing == content)
+        .unwrap_or(false);
+
+    let mut site_backup = None;
+    if !unchanged {
+        updated.updated_at = logs::timestamp_seconds();
+        site_backup =
+            backup::backup_file(&site_conf, backup_dir, SITE_CONF_BACKUP_TAG).unwrap_or(None);
+        if let Err(error) = core_config::write_text_atomic(&site_conf, &content) {
+            rollback(&Prepared {
+                site: updated.clone(),
+                site_conf: site_conf.clone(),
+                site_backup: site_backup.clone(),
+                wrote: true,
+            });
+            return Err(format!(
+                "写入站点配置失败（{}）：{error}",
+                site_conf.display()
+            ));
+        }
+    }
+
+    if disabled_conf.exists() {
+        let _ = backup::backup_file(&disabled_conf, backup_dir, SITE_CONF_BACKUP_TAG);
+        let _ = std::fs::remove_file(&disabled_conf);
     }
 
     Ok(Prepared {
         site: updated,
         site_conf,
-        main_conf,
-        original_main,
         site_backup,
+        wrote: !unchanged,
     })
 }
 
+/// 只回滚本次真正改写过的站点配置；主配置在运行期从不改写，无需回滚。
 fn rollback(prepared: &Prepared) {
+    if !prepared.wrote {
+        return;
+    }
     match prepared.site_backup.as_deref() {
         Some(path) => {
             let _ = std::fs::copy(path, &prepared.site_conf);
@@ -483,7 +517,6 @@ fn rollback(prepared: &Prepared) {
             let _ = std::fs::remove_file(&prepared.site_conf);
         }
     }
-    let _ = core_config::write_text_atomic(&prepared.main_conf, &prepared.original_main);
 }
 
 #[cfg(test)]

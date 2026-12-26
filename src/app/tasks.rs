@@ -7,7 +7,7 @@ use std::thread;
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use crate::app::orchestrator::{self as env_orchestrator, EnvActions, EnvOutcome, EnvPlan};
+use crate::app::orchestrator::{self as env_orchestrator, EnvActions, EnvOutcome, EnvPlan, Step};
 use crate::diagnostics::{self, DiagnosticsInput, Report, Scope};
 
 use crate::nginx::detector::{self as nginx_detector, NginxDetection};
@@ -97,6 +97,11 @@ pub enum TaskResult {
     Environment {
         mode: EnvMode,
         outcome: EnvOutcome,
+    },
+    /// 统一服务控制的单步进度：工作线程边执行边上报，界面实时刷新状态栏。
+    EnvProgress {
+        name: String,
+        ok: bool,
     },
     Diagnosis(Report),
 }
@@ -256,11 +261,69 @@ pub fn spawn_nginx_reload(hwnd: HWND, instance: NginxInstance) {
 /// 生产环境的进程操作实现：直接调用 PHP / Nginx 运行时与站点配置生成。
 struct RealActions {
     backup_dir: PathBuf,
+    /// 进度上报目标窗口。
+    hwnd: HWND,
+    /// 一键启动期间缓存的 Nginx 主配置（路径 + 文本），避免逐站点重复读盘。
+    main_config: Option<(String, String)>,
+}
+
+impl RealActions {
+    fn main_config_text(&mut self, nginx: &NginxVersion) -> Result<String, String> {
+        if let Some((path, text)) = &self.main_config {
+            if path == &nginx.config_file {
+                return Ok(text.clone());
+            }
+        }
+        let text = site_apply::read_main_config(std::path::Path::new(&nginx.config_file))?;
+        self.main_config = Some((nginx.config_file.clone(), text.clone()));
+        Ok(text)
+    }
 }
 
 impl EnvActions for RealActions {
     fn start_php(&mut self, version: &PhpVersion) -> Result<FastCgiInstance, String> {
         fastcgi::start(version)
+    }
+
+    /// 各版本 FastCGI 相互独立，并行启动以压缩整体耗时；返回顺序与入参一致。
+    fn start_php_many(&mut self, versions: &[PhpVersion]) -> Vec<Result<FastCgiInstance, String>> {
+        if versions.len() <= 1 {
+            return versions
+                .iter()
+                .map(|version| fastcgi::start(version))
+                .collect();
+        }
+
+        let collected: Mutex<Vec<(usize, Result<FastCgiInstance, String>)>> =
+            Mutex::new(Vec::with_capacity(versions.len()));
+        thread::scope(|scope| {
+            for (index, version) in versions.iter().enumerate() {
+                let collected = &collected;
+                scope.spawn(move || {
+                    let result = fastcgi::start(version);
+                    let mut slots = match collected.lock() {
+                        Ok(slots) => slots,
+                        Err(poisoned) => poisoned.into_inner(),
+                    };
+                    slots.push((index, result));
+                });
+            }
+        });
+
+        let mut ordered: Vec<Option<Result<FastCgiInstance, String>>> =
+            (0..versions.len()).map(|_| None).collect();
+        let slots = collected
+            .into_inner()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for (index, result) in slots {
+            if let Some(slot) = ordered.get_mut(index) {
+                *slot = Some(result);
+            }
+        }
+        ordered
+            .into_iter()
+            .map(|slot| slot.unwrap_or_else(|| Err("并行启动 PHP 未返回结果".to_string())))
+            .collect()
     }
 
     fn stop_php(&mut self, instance: &FastCgiInstance) -> Result<(), String> {
@@ -273,7 +336,8 @@ impl EnvActions for RealActions {
         nginx: &NginxVersion,
         php_port: Option<u16>,
     ) -> Result<Site, String> {
-        site_apply::refresh(site, nginx, php_port, &self.backup_dir)
+        let main_text = self.main_config_text(nginx)?;
+        site_apply::refresh_with(site, nginx, &main_text, php_port, &self.backup_dir)
     }
 
     fn start_nginx(&mut self, version: &NginxVersion) -> Result<NginxInstance, String> {
@@ -301,6 +365,16 @@ impl EnvActions for RealActions {
     fn deactivate_site(&mut self, site: &Site, nginx: &NginxVersion) -> Result<Site, String> {
         site_apply::deactivate(site, nginx)
     }
+
+    fn progress(&mut self, step: &Step) {
+        post(
+            self.hwnd,
+            TaskResult::EnvProgress {
+                name: step.name.clone(),
+                ok: step.ok,
+            },
+        );
+    }
 }
 
 /// 统一服务控制：在工作线程串行执行编排，结果回传 UI 线程。
@@ -309,6 +383,8 @@ pub fn spawn_env_job(hwnd: HWND, plan: EnvPlan, mode: EnvMode) {
     thread::spawn(move || {
         let mut actions = RealActions {
             backup_dir: plan.backup_dir.clone(),
+            hwnd: hwnd_value as HWND,
+            main_config: None,
         };
         let outcome = match mode {
             EnvMode::Start => env_orchestrator::start_all(&plan, &mut actions),

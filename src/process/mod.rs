@@ -74,10 +74,13 @@ pub fn is_running_as(expected: &ProcessIdentity) -> bool {
 }
 
 /// 在确认身份后终止进程，并等待其退出。
-pub fn terminate_verified(expected: &ProcessIdentity, timeout_ms: u32) -> Result<(), String> {
+///
+/// 返回 `true` 表示确实终止了一个身份匹配的进程；`false` 表示进程已退出
+/// 或 PID 已被其他进程复用，此时不会执行任何终止操作。
+pub fn terminate_verified(expected: &ProcessIdentity, timeout_ms: u32) -> Result<bool, String> {
     if !is_running_as(expected) {
         // 进程已退出，或 PID 已被其他进程复用：不做任何终止操作。
-        return Ok(());
+        return Ok(false);
     }
 
     unsafe {
@@ -89,7 +92,7 @@ pub fn terminate_verified(expected: &ProcessIdentity, timeout_ms: u32) -> Result
         if handle.is_null() {
             // 句柄打开失败时再确认一次：进程可能刚好已经退出。
             if !is_running_as(expected) {
-                return Ok(());
+                return Ok(false);
             }
             return Err(format!(
                 "无法打开进程 PID {}：权限不足或进程已退出",
@@ -127,7 +130,7 @@ pub fn terminate_verified(expected: &ProcessIdentity, timeout_ms: u32) -> Result
                 expected.pid
             ));
         }
-        Ok(())
+        Ok(true)
     }
 }
 

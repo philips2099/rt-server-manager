@@ -43,6 +43,31 @@ pub fn validate_app_config(config: &AppConfig) -> Result<(), String> {
     Ok(())
 }
 
+/// 按数字分段比较版本号，例如 `8.10.1` 大于 `8.9.9`。
+pub fn compare_version(left: &str, right: &str) -> std::cmp::Ordering {
+    let mut a = left
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty());
+    let mut b = right
+        .split(|ch: char| !ch.is_ascii_digit())
+        .filter(|part| !part.is_empty());
+    loop {
+        match (a.next(), b.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(x), Some(y)) => {
+                let x: u64 = x.parse().unwrap_or(0);
+                let y: u64 = y.parse().unwrap_or(0);
+                match x.cmp(&y) {
+                    std::cmp::Ordering::Equal => continue,
+                    other => return other,
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,5 +109,13 @@ mod tests {
         let mut config = AppConfig::default();
         config.default_php_version_id = Some("   ".to_string());
         assert!(validate_app_config(&config).is_err());
+    }
+
+    #[test]
+    fn version_compare_uses_numeric_segments() {
+        use std::cmp::Ordering;
+        assert_eq!(compare_version("8.10.1", "8.9.9"), Ordering::Greater);
+        assert_eq!(compare_version("1.24.0", "1.24"), Ordering::Greater);
+        assert_eq!(compare_version("8.2.37", "8.2.37"), Ordering::Equal);
     }
 }

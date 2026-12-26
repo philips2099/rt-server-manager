@@ -42,6 +42,12 @@ pub fn run() -> AppResult<()> {
         }
     }
 
+    // 列表顺序：默认版本置顶，其余按版本号从新到旧。
+    crate::php::model::sort_versions(
+        &mut app_state.php_versions,
+        app_state.config.default_php_version_id.as_deref(),
+    );
+
     app_state.selected_php = app_state
         .config
         .default_php_version_id
@@ -58,7 +64,6 @@ pub fn run() -> AppResult<()> {
                 .first()
                 .map(|version| version.id.clone())
         });
-
     match nginx::config::load(&app_state.paths.nginx_versions_file()) {
         Ok(file) => {
             logs::info(format!("已加载 Nginx 版本登记：{} 个", file.versions.len()));
@@ -69,6 +74,11 @@ pub fn run() -> AppResult<()> {
             app_state.nginx_load_error = Some(error.to_string());
         }
     }
+
+    crate::nginx::model::sort_versions(
+        &mut app_state.nginx_versions,
+        app_state.config.default_nginx_version_id.as_deref(),
+    );
 
     app_state.selected_nginx = app_state
         .config

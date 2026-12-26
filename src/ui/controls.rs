@@ -3,9 +3,9 @@
 use windows_sys::Win32::Foundation::{COLORREF, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush, DT_CALCRECT,
-    DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, FillRect, GetStockObject, HDC,
-    HFONT, HGDIOBJ, NULL_BRUSH, NULL_PEN, PS_SOLID, RoundRect, SRCCOPY, SelectObject, SetBkMode,
-    SetTextColor, TRANSPARENT,
+    DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, Ellipse, FillRect,
+    GetStockObject, HDC, HFONT, HGDIOBJ, NULL_BRUSH, NULL_PEN, PS_SOLID, RoundRect, SRCCOPY,
+    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 
 use crate::platform::wide;
@@ -75,6 +75,23 @@ pub fn stroke_round_rect(hdc: HDC, area: &RECT, radius: i32, color: COLORREF, wi
         SelectObject(hdc, old_pen);
         SelectObject(hdc, old_brush);
         DeleteObject(pen as HGDIOBJ);
+    }
+}
+
+/// 绘制实心椭圆（状态圆点等）。
+pub fn fill_ellipse(hdc: HDC, area: &RECT, color: COLORREF) {
+    if area.right <= area.left || area.bottom <= area.top {
+        return;
+    }
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        let pen = GetStockObject(NULL_PEN);
+        let old_brush = SelectObject(hdc, brush as HGDIOBJ);
+        let old_pen = SelectObject(hdc, pen);
+        Ellipse(hdc, area.left, area.top, area.right, area.bottom);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+        DeleteObject(brush as HGDIOBJ);
     }
 }
 

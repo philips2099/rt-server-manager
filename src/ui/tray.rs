@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::Shell::{
     Shell_NotifyIconW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, IDI_APPLICATION, LoadIconW,
+    AppendMenuW, CreatePopupMenu, DestroyMenu, GetCursorPos, HICON, IDI_APPLICATION, LoadIconW,
     MF_SEPARATOR, MF_STRING, PostMessageW, SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN,
     TPM_RIGHTBUTTON, TrackPopupMenuEx, WM_APP, WM_NULL,
 };
@@ -36,9 +36,13 @@ pub const CMD_EXIT: usize = 9;
 const TRAY_ICON_ID: u32 = 1;
 const TIP_LEN: usize = 128;
 
-/// 注册托盘图标（重复注册会先删除旧图标）。
-pub fn add(hwnd: HWND, tooltip: &str) -> Result<(), String> {
-    let icon = unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) };
+/// 注册托盘图标（重复注册会先删除旧图标）。`icon` 为空时回退系统默认图标。
+pub fn add(hwnd: HWND, tooltip: &str, icon: HICON) -> Result<(), String> {
+    let icon = if icon.is_null() {
+        unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) }
+    } else {
+        icon
+    };
     if icon.is_null() {
         return Err("无法加载托盘图标".to_string());
     }

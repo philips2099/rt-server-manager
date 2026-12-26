@@ -48,11 +48,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IDC_ARROW, LoadCursorW,
-    MINMAXINFO, MSG, PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE,
-    SWP_NOZORDER, SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage,
-    WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SIZE, WM_TIMER, WNDCLASSW,
+    DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, HICON, IDC_ARROW, IDI_APPLICATION,
+    IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadIconW, LoadImageW, MINMAXINFO, MSG,
+    PostQuitMessage, RegisterClassW, SW_HIDE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW,
+    SetForegroundWindow, SetTimer, SetWindowPos, ShowWindow, TranslateMessage, WM_CLOSE,
+    WM_COMMAND, WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW,
     WS_CLIPCHILDREN, WS_OVERLAPPEDWINDOW,
 };
 
@@ -137,8 +138,16 @@ pub fn run() -> AppResult<()> {
         return Err(AppError::win32("无法获取程序实例句柄"));
     }
 
-    register_window_class(instance)?;
+    let icon = load_app_icon(instance);
+
+    register_window_class(instance, icon)?;
     let hwnd = create_main_window(instance)?;
+    if !icon.is_null() {
+        unsafe {
+            SendMessageW(hwnd, WM_SETICON, 0, icon as isize);
+            SendMessageW(hwnd, WM_SETICON, 1, icon as isize);
+        }
+    }
 
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     state::with_state(|s| s.ui.set_dpi(dpi));
@@ -165,14 +174,33 @@ pub fn run() -> AppResult<()> {
     let tooltip =
         state::with_state(|state| format!("RT Server Manager · {}", state.service_status_text()))
             .unwrap_or_else(|| "RT Server Manager".to_string());
-    if let Err(error) = tray::add(hwnd, &tooltip) {
+    if let Err(error) = tray::add(hwnd, &tooltip, icon) {
         logs::warn(format!("创建托盘图标失败：{error}"));
     }
 
     message_loop()
 }
 
-fn register_window_class(instance: HINSTANCE) -> AppResult<()> {
+/// 加载 exe 内嵌的猫头图标（资源 ID 1）；失败时回退到系统默认应用图标。
+fn load_app_icon(instance: HINSTANCE) -> HICON {
+    let icon = unsafe {
+        LoadImageW(
+            instance,
+            1usize as *const u16,
+            IMAGE_ICON,
+            0,
+            0,
+            LR_DEFAULTSIZE | LR_SHARED,
+        ) as HICON
+    };
+    if icon.is_null() {
+        unsafe { LoadIconW(ptr::null_mut(), IDI_APPLICATION) as HICON }
+    } else {
+        icon
+    }
+}
+
+fn register_window_class(instance: HINSTANCE, icon: HICON) -> AppResult<()> {
     let class_name = platform::wide(WINDOW_CLASS);
     let class = WNDCLASSW {
         style: CS_HREDRAW | CS_VREDRAW,
@@ -180,7 +208,7 @@ fn register_window_class(instance: HINSTANCE) -> AppResult<()> {
         cbClsExtra: 0,
         cbWndExtra: 0,
         hInstance: instance,
-        hIcon: ptr::null_mut(),
+        hIcon: icon,
         hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
         hbrBackground: ptr::null_mut(),
         lpszMenuName: ptr::null(),
@@ -436,7 +464,7 @@ fn render(hwnd: HWND, target: HDC) {
             log_dropped,
             log_lines,
             log_scroll: state.logs.scroll,
-            recent_logs: logs::tail_lines(state.paths.base_dir(), 5),
+            recent_logs: logs::tail_lines(state.paths.base_dir(), 6),
             hover_diagnosis_action: state.ui.hover_diagnosis_action(),
             diag_items: state
                 .diagnosis
@@ -594,6 +622,24 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
         theme.status_text,
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
     );
+
+    // 有服务在运行时，在「运行中」后面加一个绿色圆点。
+    if let Some(index) = snapshot.service_text.find("运行中") {
+        let prefix = &snapshot.service_text[..index + "运行中".len()];
+        let (width, _) = controls::text_size(hdc, prefix, snapshot.fonts.small());
+        let diameter = scale(8, snapshot.dpi).max(6);
+        let center_x = left.left + width + scale(5, snapshot.dpi) + diameter / 2;
+        let center_y = (status.top + status.bottom) / 2;
+        let dot = controls::rect(
+            center_x - diameter / 2,
+            center_y - diameter / 2,
+            center_x - diameter / 2 + diameter,
+            center_y - diameter / 2 + diameter,
+        );
+        if dot.right < left.right {
+            controls::fill_ellipse(hdc, &dot, theme.success);
+        }
+    }
 
     let config_text = snapshot.outcome.display_text();
     let config_color = if matches!(snapshot.outcome, ConfigLoadOutcome::Damaged { .. }) {
@@ -2282,6 +2328,14 @@ fn drain_tasks(hwnd: HWND) {
             } => handle_nginx_reloaded(hwnd, version_name, result),
             TaskResult::SitesSaved { kind, result } => handle_sites_saved(hwnd, kind, result),
             TaskResult::Environment { mode, outcome } => handle_env_done(hwnd, mode, outcome),
+            TaskResult::EnvProgress { name, ok } => {
+                state::with_state(|state| {
+                    state.set_status(format!(
+                        "正在执行：{name}{}",
+                        if ok { "" } else { "（失败）" }
+                    ))
+                });
+            }
             TaskResult::Diagnosis(report) => handle_diagnosis(hwnd, report),
         }
     }
@@ -2370,7 +2424,7 @@ fn handle_dashboard_action(hwnd: HWND, action: DashboardAction) {
     invalidate(hwnd);
 }
 
-fn handle_env_done(hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
+fn handle_env_done(_hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
     let succeeded = outcome.succeeded();
     let summary = outcome.summary_text();
     logs::info(format!(
@@ -2396,18 +2450,9 @@ fn handle_env_done(hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
     });
 
     if succeeded {
-        dialogs::info(
-            hwnd,
-            mode.title(),
-            &format!("{}完成。\n\n{}", mode.title(), summary),
-        );
+        logs::info(format!("{}完成", mode.title()));
     } else {
         logs::warn(format!("{}失败：{summary}", mode.title()));
-        dialogs::error(
-            hwnd,
-            &format!("{}失败", mode.title()),
-            &format!("{}失败，请检查以下步骤：\n\n{summary}", mode.title()),
-        );
     }
 }
 

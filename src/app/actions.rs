@@ -49,6 +49,10 @@ pub fn register_php(state: &mut AppState, detection: &PhpDetection) -> Result<St
     persist_versions(state, &versions)?;
 
     state.php_versions = versions;
+    crate::php::model::sort_versions(
+        &mut state.php_versions,
+        state.config.default_php_version_id.as_deref(),
+    );
     state.selected_php = Some(record.id.clone());
     let message = format!(
         "已登记 {}（{}，{}）",
@@ -85,6 +89,10 @@ pub fn set_default_php(state: &mut AppState, id: &str) -> Result<String, String>
         .map_err(|error| error.to_string())?;
 
     state.config = config;
+    crate::php::model::sort_versions(
+        &mut state.php_versions,
+        state.config.default_php_version_id.as_deref(),
+    );
     let message = format!("已将 {name} 设为默认 PHP 版本");
     state.set_status(message.clone());
     logs::info(message.clone());
@@ -141,6 +149,10 @@ pub fn remove_php(state: &mut AppState, id: &str) -> Result<String, String> {
     let removed = versions.remove(index);
     persist_versions(state, &versions)?;
     state.php_versions = versions;
+    crate::php::model::sort_versions(
+        &mut state.php_versions,
+        state.config.default_php_version_id.as_deref(),
+    );
 
     if state.selected_php.as_deref() == Some(id) {
         state.selected_php = state.php_versions.first().map(|version| version.id.clone());
@@ -216,6 +228,10 @@ pub fn register_nginx(state: &mut AppState, detection: &NginxDetection) -> Resul
         };
 
     state.nginx_versions = versions;
+    crate::nginx::model::sort_versions(
+        &mut state.nginx_versions,
+        state.config.default_nginx_version_id.as_deref(),
+    );
     state.selected_nginx = Some(record.id.clone());
     let message = format!("已登记 {}（{}）；{layout_note}", record.name, record.root);
     state.set_status(message.clone());
@@ -274,7 +290,7 @@ pub fn auto_detect_local_versions(state: &mut AppState) -> Vec<String> {
         }
     }
 
-    // 默认版本无效（未设置或登记已删除）时，指向最后登记的版本（通常是较新版本）。
+    // 默认版本无效（未设置或登记已删除）时，指向版本号最高的一个。
     let php_default_invalid = state
         .config
         .default_php_version_id
@@ -282,7 +298,14 @@ pub fn auto_detect_local_versions(state: &mut AppState) -> Vec<String> {
         .map(|id| !state.php_versions.iter().any(|version| &version.id == id))
         .unwrap_or(true);
     if php_default_invalid {
-        if let Some(id) = state.php_versions.last().map(|version| version.id.clone()) {
+        if let Some(id) = state
+            .php_versions
+            .iter()
+            .max_by(|left, right| {
+                crate::core::validation::compare_version(&left.version, &right.version)
+            })
+            .map(|version| version.id.clone())
+        {
             if let Err(error) = set_default_php(state, &id) {
                 logs::warn(format!("设置默认 PHP 失败：{error}"));
             }
@@ -297,7 +320,10 @@ pub fn auto_detect_local_versions(state: &mut AppState) -> Vec<String> {
     if nginx_default_invalid {
         if let Some(id) = state
             .nginx_versions
-            .last()
+            .iter()
+            .max_by(|left, right| {
+                crate::core::validation::compare_version(&left.version, &right.version)
+            })
             .map(|version| version.id.clone())
         {
             if let Err(error) = set_default_nginx(state, &id) {
@@ -356,6 +382,10 @@ pub fn set_default_nginx(state: &mut AppState, id: &str) -> Result<String, Strin
         .map_err(|error| error.to_string())?;
 
     state.config = config;
+    crate::nginx::model::sort_versions(
+        &mut state.nginx_versions,
+        state.config.default_nginx_version_id.as_deref(),
+    );
     let message = format!("已将 {name} 设为默认 Nginx 版本");
     state.set_status(message.clone());
     logs::info(message.clone());

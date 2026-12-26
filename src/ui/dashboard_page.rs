@@ -44,7 +44,7 @@ pub fn build(body: RECT, dpi: u32, busy: bool, has_running: bool) -> DashboardVi
         let width = scale(width, dpi);
         let enabled = !busy
             && match action {
-                DashboardAction::StartAll => true,
+                DashboardAction::StartAll => !has_running,
                 DashboardAction::StopAll | DashboardAction::RestartAll => has_running,
             };
         buttons.push(DashButton {
@@ -191,6 +191,21 @@ mod tests {
             hit_action(&view, body().left + 1, body().top + 1),
             Some(DashboardAction::StartAll)
         );
+    }
+
+    #[test]
+    fn start_is_disabled_while_services_run() {
+        let view = build(body(), 96, false, true);
+        let enabled = |action: DashboardAction| {
+            view.buttons
+                .iter()
+                .find(|button| button.action == action)
+                .map(|button| button.enabled)
+                .unwrap_or(false)
+        };
+        assert!(!enabled(DashboardAction::StartAll));
+        assert!(enabled(DashboardAction::StopAll));
+        assert!(enabled(DashboardAction::RestartAll));
     }
 
     #[test]

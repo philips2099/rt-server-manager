@@ -22,6 +22,17 @@ pub struct NginxVersion {
     pub enabled: bool,
 }
 
+/// 列表顺序：默认版本置顶，其余按版本号从新到旧。
+pub fn sort_versions(versions: &mut [NginxVersion], default_id: Option<&str>) {
+    versions.sort_by(|left, right| {
+        let left_default = Some(left.id.as_str()) == default_id;
+        let right_default = Some(right.id.as_str()) == default_id;
+        right_default
+            .cmp(&left_default)
+            .then_with(|| crate::core::validation::compare_version(&right.version, &left.version))
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

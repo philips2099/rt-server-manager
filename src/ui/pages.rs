@@ -397,9 +397,9 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
         left: body.left,
         top: note_top,
         right: body.right,
-        bottom: note_top + scale(126, context.dpi),
+        bottom: note_top + scale(170, context.dpi),
     };
-    let text_area = draw_card(hdc, note_area, theme, context, "当前进度（RT 日志）");
+    let text_area = draw_card(hdc, note_area, theme, context, "运行日志");
     if context.recent_logs.is_empty() {
         controls::draw_text(
             hdc,
@@ -410,7 +410,7 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
             DT_LEFT | DT_WORDBREAK | DT_NOPREFIX,
         );
     } else {
-        let line_height = scale(17, context.dpi);
+        let line_height = scale(15, context.dpi);
         for (index, line) in context.recent_logs.iter().enumerate() {
             let top = text_area.top + index as i32 * line_height;
             if top + line_height > text_area.bottom {

@@ -14,7 +14,8 @@ use crate::php::model::PhpVersion;
 use crate::process::{self, ProcessIdentity, ports};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
-const POLL_INTERVAL: Duration = Duration::from_millis(120);
+/// 本机 connect 的代价极低，用较细的轮询间隔换取更短的就绪检测延迟。
+const POLL_INTERVAL: Duration = Duration::from_millis(30);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const STOP_TIMEOUT_MS: u32 = 5_000;
 
@@ -130,10 +131,10 @@ pub fn start(version: &PhpVersion) -> Result<FastCgiInstance, String> {
 }
 
 pub fn stop(instance: &FastCgiInstance) -> Result<StopOutcome, String> {
-    if !process::is_running_as(&instance.identity) {
+    // 一次身份校验即可区分「已退出」与「已终止」，避免重复打开进程句柄。
+    if !process::terminate_verified(&instance.identity, STOP_TIMEOUT_MS)? {
         return Ok(StopOutcome::AlreadyExited);
     }
-    process::terminate_verified(&instance.identity, STOP_TIMEOUT_MS)?;
     logs::info(format!(
         "PHP FastCGI 已停止：PID {} 端口 {}",
         instance.identity.pid, instance.port
