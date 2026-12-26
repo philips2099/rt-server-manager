@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.2";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.3";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -694,8 +694,8 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
         DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
     );
 
-    // 有服务在运行时，在「运行中」后面绘制闪烁的绿色圆点。
-    if snapshot.running && snapshot.blink_on {
+    // 有服务在运行时，在「运行中」后面绘制深绿 / 浅绿交替闪烁的圆点。
+    if snapshot.running {
         if let Some(index) = snapshot.service_text.find("运行中") {
             let prefix = &snapshot.service_text[..index + "运行中".len()];
             let (width, _) = controls::text_size(hdc, prefix, snapshot.fonts.small());
@@ -709,7 +709,12 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
                 center_y - diameter / 2 + diameter,
             );
             if dot.right < left.right {
-                controls::fill_ellipse(hdc, &dot, theme.success);
+                let color = if snapshot.blink_on {
+                    theme.success
+                } else {
+                    theme.success_soft
+                };
+                controls::fill_ellipse(hdc, &dot, color);
             }
         }
     }

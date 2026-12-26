@@ -20,17 +20,17 @@ pub struct PortListener {
 }
 
 /// 端口当前是否可被 RT 绑定到 127.0.0.1。
+///
+/// 绑定测试本身即可判定可用性；仅在失败时才枚举系统 TCP 表以获取占用进程信息，
+/// 避免每次启动都遍历端口表。
 pub fn check_available(port: u16) -> Result<(), String> {
-    if TcpListener::bind(("127.0.0.1", port)).is_err() {
-        return Err(describe_conflict(port));
+    match TcpListener::bind(("127.0.0.1", port)) {
+        Ok(listener) => {
+            drop(listener);
+            Ok(())
+        }
+        Err(_) => Err(describe_conflict(port)),
     }
-    if let Some(listener) = listener_on(port) {
-        return Err(format!(
-            "端口 {port} 已被 {} (PID {}) 占用",
-            listener.process_name, listener.pid
-        ));
-    }
-    Ok(())
 }
 
 /// 查询处于 LISTEN 状态并占用该端口的进程。

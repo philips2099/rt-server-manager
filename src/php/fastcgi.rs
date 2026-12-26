@@ -15,7 +15,7 @@ use crate::process::{self, ProcessIdentity, ports};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 /// 本机 connect 的代价极低，用较细的轮询间隔换取更短的就绪检测延迟。
-const POLL_INTERVAL: Duration = Duration::from_millis(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const CONNECT_TIMEOUT: Duration = Duration::from_millis(300);
 const STOP_TIMEOUT_MS: u32 = 5_000;
 

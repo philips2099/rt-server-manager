@@ -22,6 +22,10 @@ use crate::sites::config::SitesFile;
 use crate::sites::model::Site;
 use crate::sites::{apply as site_apply, config as sites_config};
 
+/// 上次执行 Nginx 目录布局检查 / 孤儿配置清理时的指纹（仅本次运行有效）。
+static LAYOUT_CHECKED: Mutex<Option<String>> = Mutex::new(None);
+static PRUNED: Mutex<Option<String>> = Mutex::new(None);
+
 /// 站点启用 / 停用的后台任务参数。
 pub struct SiteJob {
     pub kind: SiteJobKind,
@@ -289,6 +293,22 @@ impl EnvActions for RealActions {
         fastcgi::start(version)
     }
 
+    /// 切换 Nginx 版本时，停止旧实例与启动 PHP 互不依赖，放到同一批并行执行。
+    fn start_php_after_nginx_stop(
+        &mut self,
+        versions: &[PhpVersion],
+        previous: &NginxInstance,
+    ) -> (Result<(), String>, Vec<Result<FastCgiInstance, String>>) {
+        thread::scope(|scope| {
+            let stop = scope.spawn(move || nginx_runtime::stop(previous).map(|_| ()));
+            let starts = self.start_php_many(versions);
+            let stop = stop
+                .join()
+                .unwrap_or_else(|_| Err("停止旧 Nginx 的线程异常退出".to_string()));
+            (stop, starts)
+        })
+    }
+
     /// 各版本 FastCGI 相互独立，并行启动以压缩整体耗时；返回顺序与入参一致。
     fn start_php_many(&mut self, versions: &[PhpVersion]) -> Vec<Result<FastCgiInstance, String>> {
         if versions.len() <= 1 {
@@ -348,22 +368,70 @@ impl EnvActions for RealActions {
         nginx_runtime::start(version)
     }
 
+    fn restore_nginx(&mut self, instance: &NginxInstance) -> Option<NginxInstance> {
+        match nginx_runtime::start_instance(instance) {
+            Ok(restored) => {
+                crate::logs::info(format!(
+                    "已恢复切换前的 Nginx：{} PID {}",
+                    restored.version_name, restored.identity.pid
+                ));
+                Some(restored)
+            }
+            Err(error) => {
+                crate::logs::warn(format!("恢复旧 Nginx 失败：{error}"));
+                None
+            }
+        }
+    }
+
     fn stop_nginx(&mut self, instance: &NginxInstance) -> Result<(), String> {
         nginx_runtime::stop(instance).map(|_| ())
     }
 
     fn prune_sites(&mut self, nginx: &NginxVersion, sites: &[Site]) -> usize {
-        match site_apply::prune_orphans(&nginx.root, sites) {
+        // 配置与站点登记都没变化时，上次清理的结果依然有效，无需重复扫描目录。
+        let mut fingerprint = nginx_runtime::config_fingerprint(nginx);
+        fingerprint.push_str("|sites:");
+        for site in sites {
+            fingerprint.push_str(&site.id);
+            fingerprint.push(if site.enabled { '+' } else { '-' });
+        }
+        let unchanged = PRUNED
+            .lock()
+            .map(|guard| guard.as_deref() == Some(fingerprint.as_str()))
+            .unwrap_or(false);
+        if unchanged {
+            return 0;
+        }
+
+        let count = match site_apply::prune_orphans(&nginx.root, sites) {
             Ok(count) => count,
             Err(error) => {
                 crate::logs::warn(error);
                 0
             }
+        };
+        if let Ok(mut guard) = PRUNED.lock() {
+            *guard = Some(fingerprint);
         }
+        count
     }
 
     fn ensure_nginx_layout(&mut self, nginx: &NginxVersion) -> Result<String, String> {
-        site_apply::ensure_layout(nginx, &self.backup_dir, false).map(|status| status.summary())
+        let fingerprint = nginx_runtime::config_fingerprint(nginx);
+        let unchanged = LAYOUT_CHECKED
+            .lock()
+            .map(|guard| guard.as_deref() == Some(fingerprint.as_str()))
+            .unwrap_or(false);
+        if unchanged {
+            return Ok("配置未变化，已跳过目录布局检查".to_string());
+        }
+
+        let status = site_apply::ensure_layout(nginx, &self.backup_dir, false)?;
+        if let Ok(mut guard) = LAYOUT_CHECKED.lock() {
+            *guard = Some(fingerprint);
+        }
+        Ok(status.summary())
     }
 
     fn deactivate_site(&mut self, site: &Site, nginx: &NginxVersion) -> Result<Site, String> {

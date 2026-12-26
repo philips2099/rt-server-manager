@@ -27,6 +27,8 @@ pub struct Theme {
     pub status_border: COLORREF,
     pub status_text: COLORREF,
     pub success: COLORREF,
+    /// 用于状态圆点闪烁的浅绿色。
+    pub success_soft: COLORREF,
     pub danger: COLORREF,
     pub disabled_bg: COLORREF,
 }
@@ -54,6 +56,7 @@ impl Theme {
             status_border: rgb(229, 231, 235),
             status_text: rgb(75, 85, 99),
             success: rgb(22, 163, 74),
+            success_soft: rgb(134, 239, 172),
             danger: rgb(220, 38, 38),
             disabled_bg: rgb(249, 250, 251),
         }

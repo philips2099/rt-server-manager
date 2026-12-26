@@ -6,8 +6,9 @@
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Mutex;
 use std::thread::sleep;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use windows_sys::Win32::System::Threading::CREATE_NO_WINDOW;
 
@@ -18,8 +19,11 @@ use crate::process::{self, ProcessIdentity};
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 const STOP_TIMEOUT: Duration = Duration::from_secs(10);
 /// PID 文件与进程退出的检测间隔；本机文件与句柄查询开销很低，用细粒度换取更短延迟。
-const POLL_INTERVAL: Duration = Duration::from_millis(40);
+const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const OUTPUT_LIMIT: usize = 2_000;
+
+/// 上一次 `nginx -t` 通过时的配置指纹（仅本次运行有效）。
+static LAST_TESTED: Mutex<Option<String>> = Mutex::new(None);
 
 /// RT 启动并管理的 Nginx 实例。PID 必须结合身份信息使用。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -84,6 +88,116 @@ pub fn test_instance(instance: &NginxInstance) -> Result<String, String> {
     }
 }
 
+/// 计算 Nginx 配置指纹：主配置与 vhosts 目录下所有文件的路径、大小与修改时间。
+///
+/// 用于判断「配置是否自上次测试以来发生变化」，从而跳过重复的 `nginx -t`。
+pub fn config_fingerprint(version: &NginxVersion) -> String {
+    let vhosts = Path::new(&version.root).join("conf").join("vhosts");
+    format!(
+        "exe:{}|cfg:{}|{}",
+        version.nginx_exe,
+        version.config_file,
+        fingerprint_scoped(Path::new(&version.config_file), &vhosts)
+    )
+}
+
+/// 主配置与指定站点配置目录的文件指纹。
+fn fingerprint_scoped(config_file: &Path, vhosts: &Path) -> String {
+    let mut parts = Vec::new();
+    push_file_signature(&mut parts, config_file);
+
+    let mut entries = std::fs::read_dir(vhosts)
+        .map(|dir| dir.filter_map(|entry| entry.ok()).collect::<Vec<_>>())
+        .unwrap_or_default();
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        push_file_signature(&mut parts, &entry.path());
+    }
+
+    parts.join("|")
+}
+
+fn push_file_signature(parts: &mut Vec<String>, path: &Path) {
+    let (length, modified) = std::fs::metadata(path)
+        .map(|meta| {
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map(|duration| duration.as_nanos())
+                .unwrap_or(0);
+            (meta.len(), modified)
+        })
+        .unwrap_or((0, 0));
+    parts.push(format!("{}:{length}:{modified}", path.display()));
+}
+
+/// 配置指纹与上次测试通过时一致则跳过 `nginx -t`。
+///
+/// 返回（输出摘要, 是否跳过测试）；跳过时摘要仅为提示文本。
+pub fn test_config_cached(version: &NginxVersion) -> Result<(String, bool), String> {
+    let fingerprint = config_fingerprint(version);
+    let cached = match LAST_TESTED.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    };
+    if cached.as_deref() == Some(fingerprint.as_str()) {
+        return Ok(("配置未变化，已跳过测试".to_string(), true));
+    }
+
+    let output = test_config(version)?;
+    if let Ok(mut guard) = LAST_TESTED.lock() {
+        *guard = Some(fingerprint);
+    }
+    Ok((output, false))
+}
+
+/// 依据已记录实例信息重新启动旧 Nginx（用于启动失败后的状态回滚）。
+pub fn start_instance(instance: &NginxInstance) -> Result<NginxInstance, String> {
+    let pid_file = Path::new(&instance.pid_file);
+    if let Some(pid) = read_pid(pid_file) {
+        if process::query_identity(pid).is_some() {
+            return Err(format!("旧 Nginx 仍在运行（PID {pid}）"));
+        }
+        let _ = std::fs::remove_file(pid_file);
+    }
+
+    let output = run(
+        Path::new(&instance.nginx_exe),
+        Path::new(&instance.root),
+        Path::new(&instance.config_file),
+        &[],
+        false,
+    )?;
+    if !output.success {
+        return Err(format!(
+            "重新启动旧 Nginx 失败：\n{}",
+            summary_text(&output.text, "没有输出")
+        ));
+    }
+    let master_pid = wait_for_pid(pid_file).ok_or_else(|| {
+        format!(
+            "旧 Nginx 重启后 {} 秒内未生成 PID 文件 {}",
+            READY_TIMEOUT.as_secs(),
+            pid_file.display()
+        )
+    })?;
+    let identity = process::query_identity(master_pid)
+        .ok_or_else(|| format!("无法获取 Nginx 主进程 PID {master_pid} 的进程信息"))?;
+
+    Ok(NginxInstance {
+        version_id: instance.version_id.clone(),
+        version_name: instance.version_name.clone(),
+        port: instance.port,
+        started_at: logs::timestamp_seconds(),
+        root: instance.root.clone(),
+        nginx_exe: instance.nginx_exe.clone(),
+        config_file: instance.config_file.clone(),
+        pid_file: instance.pid_file.clone(),
+        identity,
+    })
+}
+
 /// 启动 Nginx：先测试配置，再等待主进程 PID 与监听端口就绪。
 pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
     if !Path::new(&version.nginx_exe).is_file() {
@@ -104,12 +218,16 @@ pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
         let _ = std::fs::remove_file(&pid_file);
     }
 
-    let test = test_config(version)?;
-    logs::info(format!(
-        "Nginx 配置测试通过：{}（{}）",
-        version.name,
-        summary_text(&test, "无输出")
-    ));
+    let (test, skipped) = test_config_cached(version)?;
+    if skipped {
+        logs::info(format!("Nginx 配置未变化，跳过 nginx -t：{}", version.name));
+    } else {
+        logs::info(format!(
+            "Nginx 配置测试通过：{}（{}）",
+            version.name,
+            summary_text(&test, "无输出")
+        ));
+    }
 
     let output = run(
         Path::new(&version.nginx_exe),
@@ -379,6 +497,23 @@ mod tests {
             http_port: 80,
             enabled: true,
         }
+    }
+
+    #[test]
+    fn config_fingerprint_tracks_vhost_changes() {
+        let dir = std::env::temp_dir().join(format!("rt-sm-nginx-fp-{}", std::process::id()));
+        let vhosts = dir.join("vhosts");
+        std::fs::create_dir_all(&vhosts).expect("创建测试目录失败");
+        let config = dir.join("nginx.conf");
+        std::fs::write(&config, "events {}\n").expect("写入主配置失败");
+
+        let first = fingerprint_scoped(&config, &vhosts);
+        assert_eq!(first, fingerprint_scoped(&config, &vhosts));
+
+        std::fs::write(vhosts.join("a.conf"), "server {}\n").expect("写入站点配置失败");
+        assert_ne!(first, fingerprint_scoped(&config, &vhosts));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
