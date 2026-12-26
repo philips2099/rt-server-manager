@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.4";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.5";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -685,22 +685,31 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
         right: left_right,
         bottom: status.bottom,
     };
-    controls::draw_text(
-        hdc,
-        &snapshot.service_text,
-        left,
-        snapshot.fonts.small(),
-        theme.status_text,
-        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
-    );
+    let status_flags = DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS;
 
-    // 有服务在运行时，在「运行中」后面绘制深绿 / 浅绿交替闪烁的圆点。
-    if snapshot.running {
-        if let Some(index) = snapshot.service_text.find("运行中") {
-            let prefix = &snapshot.service_text[..index + "运行中".len()];
-            let (width, _) = controls::text_size(hdc, prefix, snapshot.fonts.small());
-            let diameter = scale(8, snapshot.dpi).max(6);
-            let center_x = left.left + width + scale(5, snapshot.dpi) + diameter / 2;
+    // 有服务在运行时，把「运行中」之后的内容整体右移，为闪烁圆点留出空间。
+    let running_split = snapshot
+        .running
+        .then(|| snapshot.service_text.find("运行中"))
+        .flatten()
+        .map(|index| index + "运行中".len());
+
+    match running_split {
+        Some(split) => {
+            let (prefix, rest) = snapshot.service_text.split_at(split);
+            controls::draw_text(
+                hdc,
+                prefix,
+                left,
+                snapshot.fonts.small(),
+                theme.status_text,
+                status_flags,
+            );
+
+            let (prefix_width, _) = controls::text_size(hdc, prefix, snapshot.fonts.small());
+            let gap = scale(3, snapshot.dpi);
+            let diameter = scale(11, snapshot.dpi).max(8);
+            let center_x = left.left + prefix_width + gap + diameter / 2;
             let center_y = (status.top + status.bottom) / 2;
             let dot = controls::rect(
                 center_x - diameter / 2,
@@ -716,7 +725,30 @@ fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot
                 };
                 controls::fill_ellipse(hdc, &dot, color);
             }
+
+            let rest_area = RECT {
+                left: dot.right + gap,
+                top: status.top,
+                right: left_right,
+                bottom: status.bottom,
+            };
+            controls::draw_text(
+                hdc,
+                rest,
+                rest_area,
+                snapshot.fonts.small(),
+                theme.status_text,
+                status_flags,
+            );
         }
+        None => controls::draw_text(
+            hdc,
+            &snapshot.service_text,
+            left,
+            snapshot.fonts.small(),
+            theme.status_text,
+            status_flags,
+        ),
     }
 
     let config_text = snapshot.outcome.display_text();

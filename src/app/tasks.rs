@@ -3,6 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
+use std::time::Instant;
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -458,11 +459,26 @@ pub fn spawn_env_job(hwnd: HWND, plan: EnvPlan, mode: EnvMode) {
             hwnd: hwnd_value as HWND,
             main_config: None,
         };
+        let started = Instant::now();
         let outcome = match mode {
             EnvMode::Start => env_orchestrator::start_all(&plan, &mut actions),
             EnvMode::Stop => env_orchestrator::stop_all(&plan, &mut actions),
             EnvMode::Restart => env_orchestrator::restart_all(&plan, &mut actions),
         };
+        // 启动 / 重启用时写入运行日志，便于判断优化效果。
+        if matches!(mode, EnvMode::Start | EnvMode::Restart) {
+            let label = if matches!(mode, EnvMode::Start) {
+                "启动"
+            } else {
+                "重启"
+            };
+            let elapsed = started.elapsed().as_millis();
+            if outcome.succeeded() {
+                crate::logs::info(format!("一键{label}完成，用时 {elapsed} ms"));
+            } else {
+                crate::logs::warn(format!("一键{label}失败，用时 {elapsed} ms"));
+            }
+        }
         post(
             hwnd_value as HWND,
             TaskResult::Environment { mode, outcome },
