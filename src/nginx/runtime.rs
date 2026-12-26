@@ -17,7 +17,10 @@ use crate::nginx::model::NginxVersion;
 use crate::process::{self, ProcessIdentity};
 
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
-const STOP_TIMEOUT: Duration = Duration::from_secs(10);
+/// 优雅停止的最长等待时间；超时后自动降级为快速停止。
+const GRACEFUL_TIMEOUT: Duration = Duration::from_millis(1_500);
+/// 快速停止的最长等待时间。
+const FAST_TIMEOUT: Duration = Duration::from_secs(2);
 /// PID 文件与进程退出的检测间隔；本机文件与句柄查询开销很低，用细粒度换取更短延迟。
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const OUTPUT_LIMIT: usize = 2_000;
@@ -272,44 +275,82 @@ pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
     Ok(instance)
 }
 
-/// 优雅停止：发送 `nginx -s quit`，并等待主进程退出。
+/// 停止：先尝试优雅停止（`-s quit`），超时后改用快速停止（`-s stop`）。
+///
+/// 优雅停止最多等 1.5s，避免在长连接或忙碌时让停止 / 退出卡住太久；
+/// 快速停止仍由 Nginx 主进程自行结束 worker，不会留下孤儿进程。
 pub fn stop(instance: &NginxInstance) -> Result<StopOutcome, String> {
     if !process::is_running_as(&instance.identity) {
         return Ok(StopOutcome::AlreadyExited);
     }
 
-    let output = run(
-        Path::new(&instance.nginx_exe),
-        Path::new(&instance.root),
-        Path::new(&instance.config_file),
-        &["-s", "quit"],
-        true,
-    )?;
-    if !output.success {
-        return Err(format!(
-            "发送 Nginx 停止信号失败：\n{}",
-            summary_text(&output.text, "没有输出")
-        ));
-    }
-
-    let deadline = Instant::now() + STOP_TIMEOUT;
-    while Instant::now() < deadline {
+    if let Err(error) = send_signal(instance, "quit") {
+        // 信号发送期间进程可能刚好自行退出，此时视为已停止。
         if !process::is_running_as(&instance.identity) {
-            logs::info(format!(
-                "Nginx 已停止：PID {} 端口 {}",
-                instance.identity.pid, instance.port
-            ));
             return Ok(StopOutcome::Stopped);
         }
-        sleep(POLL_INTERVAL);
+        return Err(error);
+    }
+    if wait_exit(instance, GRACEFUL_TIMEOUT) {
+        logs::info(format!(
+            "Nginx 已停止：PID {} 端口 {}",
+            instance.identity.pid, instance.port
+        ));
+        return Ok(StopOutcome::Stopped);
+    }
+
+    logs::warn(format!(
+        "Nginx（PID {}）在 {} 秒内未完成优雅停止，改用快速停止",
+        instance.identity.pid,
+        GRACEFUL_TIMEOUT.as_secs_f32()
+    ));
+    if send_signal(instance, "stop").is_err() && !process::is_running_as(&instance.identity) {
+        return Ok(StopOutcome::Stopped);
+    }
+    if wait_exit(instance, FAST_TIMEOUT) {
+        logs::info(format!(
+            "Nginx 已快速停止：PID {} 端口 {}",
+            instance.identity.pid, instance.port
+        ));
+        return Ok(StopOutcome::Stopped);
     }
 
     Err(format!(
         "已发送停止信号，但 Nginx（PID {}）在 {} 秒内没有退出，请检查日志 {}",
         instance.identity.pid,
-        STOP_TIMEOUT.as_secs(),
+        (GRACEFUL_TIMEOUT + FAST_TIMEOUT).as_secs(),
         instance.root
     ))
+}
+
+/// 向 Nginx 发送控制信号（quit / stop / reload）。
+fn send_signal(instance: &NginxInstance, signal: &str) -> Result<(), String> {
+    let output = run(
+        Path::new(&instance.nginx_exe),
+        Path::new(&instance.root),
+        Path::new(&instance.config_file),
+        &["-s", signal],
+        true,
+    )?;
+    if !output.success {
+        return Err(format!(
+            "发送 Nginx 停止信号（-s {signal}）失败：\n{}",
+            summary_text(&output.text, "没有输出")
+        ));
+    }
+    Ok(())
+}
+
+/// 在超时内等待实例退出；返回是否已退出。
+fn wait_exit(instance: &NginxInstance, timeout: Duration) -> bool {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if !process::is_running_as(&instance.identity) {
+            return true;
+        }
+        sleep(POLL_INTERVAL);
+    }
+    !process::is_running_as(&instance.identity)
 }
 
 /// 重载配置：调用方应先执行配置测试。

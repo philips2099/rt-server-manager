@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.3";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.4";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -1530,6 +1530,9 @@ fn request_exit(hwnd: HWND) {
         logs::info("退出 RT：用户取消");
         return;
     }
+
+    // 确认后立即移除托盘图标，避免图标在等待服务停止期间继续停留。
+    tray::remove(hwnd);
 
     if running && stop_services {
         let (nginx, php) =
