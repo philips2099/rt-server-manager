@@ -1,0 +1,85 @@
+name: 发布
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "要补发 Release 的已有标签，例如 v1.1.8"
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: 解析目标标签
+        id: target
+        shell: pwsh
+        run: |
+          $tag = "${{ github.event.inputs.tag }}"
+          if ([string]::IsNullOrWhiteSpace($tag)) { $tag = "${{ github.ref_name }}" }
+          if (-not $tag.StartsWith("v")) { throw "标签必须以 v 开头：$tag" }
+          Write-Output "tag=$tag" >> $env:GITHUB_OUTPUT
+
+      - name: 检出标签对应代码
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.target.outputs.tag }}
+
+      - name: 安装 Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: 构建 rt.exe
+        run: cargo build --release --locked
+
+      - name: 生成 SHA256 校验文件
+        shell: pwsh
+        run: |
+          $hash = (Get-FileHash target\release\rt.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  rt.exe" | Set-Content -Path target\release\rt.exe.sha256 -Encoding ascii
+
+      - name: 提取更新记录
+        shell: pwsh
+        run: |
+          $tag = "${{ steps.target.outputs.tag }}"
+          $path = "release-notes.md"
+          $lines = @()
+          if (Test-Path CHANGELOG.md) { $lines = Get-Content CHANGELOG.md }
+          $pattern = "^##\s+" + [regex]::Escape($tag) + "\b"
+          $index = -1
+          for ($i = 0; $i -lt $lines.Count; $i++) {
+            if ($lines[$i] -match $pattern) { $index = $i; break }
+          }
+          if ($index -lt 0) {
+            "未在 CHANGELOG.md 中找到 $tag 的更新记录。" | Set-Content $path -Encoding utf8
+          } else {
+            $body = @($lines[$index])
+            for ($i = $index + 1; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match "^##\s+") { break }
+              $body += $lines[$i]
+            }
+            ($body -join "`n").Trim() | Set-Content $path -Encoding utf8
+          }
+          Get-Content $path
+
+      - name: 创建 GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.target.outputs.tag }}
+          name: RT Server Manager ${{ steps.target.outputs.tag }}
+          body_path: release-notes.md
+          files: |
+            target/release/rt.exe
+            target/release/rt.exe.sha256
+          fail_on_unmatched_files: true
