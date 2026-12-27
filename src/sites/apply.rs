@@ -97,6 +97,11 @@ pub fn ensure_layout(
     }
 
     let text = generator::default_main_config();
+    // 内容已是标准模板时不再重写：避免每次启动程序都改 mtime、产生多余备份，
+    // 也让「配置未变化就跳过 nginx -t」的缓存跨进程继续有效。
+    if trimmed == text.trim() {
+        return Ok(status);
+    }
     if !trimmed.is_empty() {
         backup::backup_file(&main_conf, backup_dir, NGINX_CONF_BACKUP_TAG)
             .map_err(|error| format!("备份 Nginx 主配置失败：{error}"))?;
@@ -587,6 +592,29 @@ mod tests {
         assert!(!dir.join("orphan.test.conf").exists());
         assert!(!dir.join("orphan.test.conf.bak").exists());
         assert!(dir.join("manual.conf").exists());
+        std::fs::remove_dir_all(&root).ok();
+    }
+
+    #[test]
+    fn layout_skips_rewrite_when_main_config_unchanged() {
+        let root = temp_dir("layout-same");
+        let nginx = version(&root, 8091);
+        let backup_dir = root.join("backup");
+        std::fs::create_dir_all(&backup_dir).expect("应创建备份目录");
+
+        let first = ensure_layout(&nginx, &backup_dir, true).expect("应成功");
+        assert!(first.main_config_written);
+        let before = std::fs::metadata(&nginx.config_file)
+            .and_then(|meta| meta.modified())
+            .expect("应读取主配置时间");
+
+        // 内容已是标准模板：不再重写，mtime 保持不变，避免每次启动都让 nginx -t 缓存失效。
+        let second = ensure_layout(&nginx, &backup_dir, true).expect("应成功");
+        assert!(!second.main_config_written);
+        let after = std::fs::metadata(&nginx.config_file)
+            .and_then(|meta| meta.modified())
+            .expect("应读取主配置时间");
+        assert_eq!(before, after);
         std::fs::remove_dir_all(&root).ok();
     }
 

@@ -288,7 +288,11 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
                 actions,
                 Step::ok(
                     format!("启动 Nginx {}", nginx_version.name),
-                    format!("PID {}", instance.identity.pid),
+                    if instance.ready {
+                        format!("PID {}", instance.identity.pid)
+                    } else {
+                        format!("PID {}，正在启动，就绪后自动确认", instance.identity.pid)
+                    },
                 ),
             );
             EnvOutcome {
@@ -469,6 +473,7 @@ mod tests {
                 image_path: "D:/nginx/nginx.exe".to_string(),
                 creation_time: 0,
             },
+            ready: true,
         }
     }
 

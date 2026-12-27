@@ -16,7 +16,13 @@ use crate::logs;
 use crate::nginx::model::NginxVersion;
 use crate::process::{self, ProcessIdentity};
 
-const READY_TIMEOUT: Duration = Duration::from_secs(10);
+/// Nginx 冷启动在本机（配置初始化阶段）实测可能超过 20 秒，属于系统级开销。
+///
+/// 因此启动时只等待一个很短的时间：仍未写出 PID 文件就先返回「启动中」实例，
+/// 由界面定时确认就绪，避免把冷启动耗时算进一键启动的阻塞时间。
+const FAST_READY_TIMEOUT: Duration = Duration::from_millis(1_200);
+/// 尚未就绪时直接结束进程的等待上限。
+const FORCE_STOP_WAIT_MS: u32 = 5_000;
 /// 优雅停止的最长等待时间；超时后自动降级为快速停止。
 const GRACEFUL_TIMEOUT: Duration = Duration::from_millis(1_500);
 /// 快速停止的最长等待时间。
@@ -25,8 +31,57 @@ const FAST_TIMEOUT: Duration = Duration::from_secs(2);
 const POLL_INTERVAL: Duration = Duration::from_millis(20);
 const OUTPUT_LIMIT: usize = 2_000;
 
-/// 上一次 `nginx -t` 通过时的配置指纹（仅本次运行有效）。
+/// 上一次 `nginx -t` 通过时的配置指纹（内存缓存，进程内有效）。
 static LAST_TESTED: Mutex<Option<String>> = Mutex::new(None);
+
+/// 跨进程的配置测试缓存：版本 ID → 已测试通过的配置指纹。
+///
+/// 只读取本地文件，写入时原子替换；解析失败等同于没有缓存，会重新执行 `nginx -t`。
+fn test_cache_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.join("config").join("nginx_test_cache.json"))
+}
+
+fn load_test_cache() -> std::collections::BTreeMap<String, String> {
+    test_cache_path()
+        .and_then(|path| std::fs::read_to_string(path).ok())
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default()
+}
+
+fn cache_matches(
+    cache: &std::collections::BTreeMap<String, String>,
+    version_id: &str,
+    fingerprint: &str,
+) -> bool {
+    cache
+        .get(version_id)
+        .map(|cached| cached == fingerprint)
+        .unwrap_or(false)
+}
+
+fn store_test_cache(version_id: &str, fingerprint: &str) {
+    let Some(path) = test_cache_path() else {
+        return;
+    };
+    let mut cache = load_test_cache();
+    if cache_matches(&cache, version_id, fingerprint) {
+        return;
+    }
+    cache.insert(version_id.to_string(), fingerprint.to_string());
+    let Ok(text) = serde_json::to_string_pretty(&cache) else {
+        return;
+    };
+    if let Some(dir) = path.parent()
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        logs::warn(format!("创建配置测试缓存目录失败：{error}"));
+        return;
+    }
+    if let Err(error) = crate::core::config::write_text_atomic(&path, &text) {
+        logs::warn(format!("写入配置测试缓存失败：{error}"));
+    }
+}
 
 /// RT 启动并管理的 Nginx 实例。PID 必须结合身份信息使用。
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +95,8 @@ pub struct NginxInstance {
     pub config_file: String,
     pub pid_file: String,
     pub identity: ProcessIdentity,
+    /// 是否已完成启动（写出 PID 文件）。冷启动较慢时为 false，表示「启动中」。
+    pub ready: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,33 +146,41 @@ pub fn test_instance(instance: &NginxInstance) -> Result<String, String> {
     }
 }
 
-/// 计算 Nginx 配置指纹：主配置与 vhosts 目录下所有文件的路径、大小与修改时间。
+/// 计算 Nginx 配置指纹：nginx.exe、主配置与 conf 目录下所有文件的路径、大小与修改时间。
 ///
 /// 用于判断「配置是否自上次测试以来发生变化」，从而跳过重复的 `nginx -t`。
 pub fn config_fingerprint(version: &NginxVersion) -> String {
-    let vhosts = Path::new(&version.root).join("conf").join("vhosts");
-    format!(
-        "exe:{}|cfg:{}|{}",
-        version.nginx_exe,
-        version.config_file,
-        fingerprint_scoped(Path::new(&version.config_file), &vhosts)
-    )
+    let mut parts = Vec::new();
+    push_file_signature(&mut parts, Path::new(&version.nginx_exe));
+    push_file_signature(&mut parts, Path::new(&version.config_file));
+    push_dir_signature(
+        &mut parts,
+        &Path::new(&version.root).join("conf"),
+        FINGERPRINT_DEPTH,
+    );
+    parts.join("|")
 }
 
-/// 主配置与指定站点配置目录的文件指纹。
-fn fingerprint_scoped(config_file: &Path, vhosts: &Path) -> String {
-    let mut parts = Vec::new();
-    push_file_signature(&mut parts, config_file);
+/// conf 目录的递归层数上限，防止异常目录结构导致遍历过深。
+const FINGERPRINT_DEPTH: u32 = 3;
 
-    let mut entries = std::fs::read_dir(vhosts)
-        .map(|dir| dir.filter_map(|entry| entry.ok()).collect::<Vec<_>>())
-        .unwrap_or_default();
+fn push_dir_signature(parts: &mut Vec<String>, dir: &Path, depth: u32) {
+    if depth == 0 {
+        return;
+    }
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = entries.filter_map(|entry| entry.ok()).collect();
     entries.sort_by_key(|entry| entry.file_name());
     for entry in entries {
-        push_file_signature(&mut parts, &entry.path());
+        let path = entry.path();
+        if path.is_dir() {
+            push_dir_signature(parts, &path, depth - 1);
+        } else {
+            push_file_signature(parts, &path);
+        }
     }
-
-    parts.join("|")
 }
 
 fn push_file_signature(parts: &mut Vec<String>, path: &Path) {
@@ -135,6 +200,10 @@ fn push_file_signature(parts: &mut Vec<String>, path: &Path) {
 
 /// 配置指纹与上次测试通过时一致则跳过 `nginx -t`。
 ///
+/// 缓存同时保存在内存与程序目录的 `config/nginx_test_cache.json`：
+/// nginx -t 在本机冷启动可能需要 20 秒以上，跨进程复用缓存能让每次启动
+/// 程序后的第一次一键启动也不再重复测试未变化的配置。
+///
 /// 返回（输出摘要, 是否跳过测试）；跳过时摘要仅为提示文本。
 pub fn test_config_cached(version: &NginxVersion) -> Result<(String, bool), String> {
     let fingerprint = config_fingerprint(version);
@@ -145,11 +214,18 @@ pub fn test_config_cached(version: &NginxVersion) -> Result<(String, bool), Stri
     if cached.as_deref() == Some(fingerprint.as_str()) {
         return Ok(("配置未变化，已跳过测试".to_string(), true));
     }
+    if cache_matches(&load_test_cache(), &version.id, &fingerprint) {
+        if let Ok(mut guard) = LAST_TESTED.lock() {
+            *guard = Some(fingerprint);
+        }
+        return Ok(("配置未变化（上次已验证），已跳过测试".to_string(), true));
+    }
 
     let output = test_config(version)?;
     if let Ok(mut guard) = LAST_TESTED.lock() {
-        *guard = Some(fingerprint);
+        *guard = Some(fingerprint.clone());
     }
+    store_test_cache(&version.id, &fingerprint);
     Ok((output, false))
 }
 
@@ -164,12 +240,14 @@ pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
 
     let pid_file = pid_file_path(version);
     if let Some(pid) = read_pid(&pid_file) {
-        if process::query_identity(pid).is_some() {
+        if let Some(identity) = process::query_identity(pid)
+            && identity.matches_image(&version.nginx_exe)
+        {
             return Err(format!(
                 "该目录已有 Nginx 进程在运行（PID {pid}），不是 RT 当前管理的实例，请先手动停止"
             ));
         }
-        // 进程已不存在，清理失效的 PID 文件。
+        // 进程已不存在或 PID 已被其他程序复用：清理失效的 PID 文件。
         let _ = std::fs::remove_file(&pid_file);
     }
 
@@ -192,7 +270,12 @@ pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
         Path::new(&version.config_file),
     )?;
 
-    let master_pid = wait_for_pid(&pid_file, &mut child)?;
+    let master = wait_for_pid(&pid_file, &mut child, &version.nginx_exe)?;
+    let (master_pid, ready) = match master {
+        Some(pid) => (pid, true),
+        // 冷启动仍在初始化：用刚启动的主进程 PID 记录实例，就绪状态由界面定时确认。
+        None => (child.id(), false),
+    };
 
     let identity = process::query_identity(master_pid)
         .ok_or_else(|| format!("无法获取 Nginx 主进程 PID {master_pid} 的进程信息"))?;
@@ -207,12 +290,33 @@ pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
         config_file: version.config_file.clone(),
         pid_file: pid_file.display().to_string(),
         identity,
+        ready,
     };
-    logs::info(format!(
-        "Nginx 已启动：{} PID {}",
-        instance.version_name, instance.identity.pid
-    ));
+    if ready {
+        logs::info(format!(
+            "Nginx 已启动：{} PID {}",
+            instance.version_name, instance.identity.pid
+        ));
+    } else {
+        logs::info(format!(
+            "Nginx 正在启动（冷启动较慢）：{} PID {}，就绪后自动确认",
+            instance.version_name, instance.identity.pid
+        ));
+    }
     Ok(instance)
+}
+
+/// 定时监控使用：确认「启动中」的实例已经写出 PID 文件。
+///
+/// 返回 true 表示实例已就绪（或调用前就已就绪）。
+pub fn confirm_ready(instance: &NginxInstance) -> bool {
+    if instance.ready {
+        return true;
+    }
+    match read_pid(Path::new(&instance.pid_file)) {
+        Some(pid) => pid == instance.identity.pid,
+        None => false,
+    }
 }
 
 /// 停止：先尝试优雅停止（`-s quit`），超时后改用快速停止（`-s stop`）。
@@ -221,6 +325,18 @@ pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
 /// 快速停止仍由 Nginx 主进程自行结束 worker，不会留下孤儿进程。
 pub fn stop(instance: &NginxInstance) -> Result<StopOutcome, String> {
     if !process::is_running_as(&instance.identity) {
+        return Ok(StopOutcome::AlreadyExited);
+    }
+
+    // 尚未写出 PID 文件时 `-s quit` 找不到目标，直接结束 RT 自己启动的主进程。
+    if !instance.ready {
+        if process::terminate_verified(&instance.identity, FORCE_STOP_WAIT_MS)? {
+            logs::info(format!(
+                "Nginx 已停止（启动中直接结束）：PID {}",
+                instance.identity.pid
+            ));
+            return Ok(StopOutcome::Stopped);
+        }
         return Ok(StopOutcome::AlreadyExited);
     }
 
@@ -296,6 +412,9 @@ fn wait_exit(instance: &NginxInstance, timeout: Duration) -> bool {
 pub fn reload(instance: &NginxInstance) -> Result<String, String> {
     if !process::is_running_as(&instance.identity) {
         return Err("Nginx 进程已退出，无法重载配置".to_string());
+    }
+    if !instance.ready {
+        return Err("Nginx 仍在启动中，请稍后再重载配置".to_string());
     }
     let output = run(
         Path::new(&instance.nginx_exe),
@@ -378,13 +497,15 @@ fn read_pid(path: &Path) -> Option<u32> {
     text.trim().parse::<u32>().ok()
 }
 
-fn wait_for_pid(path: &Path, child: &mut Child) -> Result<u32, String> {
-    let deadline = Instant::now() + READY_TIMEOUT;
+/// 等待 PID 文件：返回 Ok(Some(pid)) 表示已就绪；Ok(None) 表示进程还在运行但尚未写出 PID。
+fn wait_for_pid(path: &Path, child: &mut Child, nginx_exe: &str) -> Result<Option<u32>, String> {
+    let deadline = Instant::now() + FAST_READY_TIMEOUT;
     loop {
-        if let Some(pid) = read_pid(path) {
-            if process::query_identity(pid).is_some() {
-                return Ok(pid);
-            }
+        if let Some(pid) = read_pid(path)
+            && let Some(identity) = process::query_identity(pid)
+            && identity.matches_image(nginx_exe)
+        {
+            return Ok(Some(pid));
         }
         // nginx.exe 通常常驻，启动失败时会立即退出：此时无需等到超时。
         match child.try_wait() {
@@ -403,11 +524,7 @@ fn wait_for_pid(path: &Path, child: &mut Child) -> Result<u32, String> {
             }
         }
         if Instant::now() >= deadline {
-            return Err(format!(
-                "Nginx 启动后 {} 秒内未生成 PID 文件 {}，请执行配置测试查看原因",
-                READY_TIMEOUT.as_secs(),
-                path.display()
-            ));
+            return Ok(None);
         }
         sleep(POLL_INTERVAL);
     }
@@ -503,20 +620,35 @@ mod tests {
     }
 
     #[test]
-    fn config_fingerprint_tracks_vhost_changes() {
+    fn config_fingerprint_tracks_conf_changes() {
         let dir = std::env::temp_dir().join(format!("rt-sm-nginx-fp-{}", std::process::id()));
-        let vhosts = dir.join("vhosts");
+        let conf = dir.join("conf");
+        let vhosts = conf.join("vhosts");
         std::fs::create_dir_all(&vhosts).expect("创建测试目录失败");
-        let config = dir.join("nginx.conf");
-        std::fs::write(&config, "events {}\n").expect("写入主配置失败");
+        std::fs::write(conf.join("nginx.conf"), "events {}\n").expect("写入主配置失败");
 
-        let first = fingerprint_scoped(&config, &vhosts);
-        assert_eq!(first, fingerprint_scoped(&config, &vhosts));
+        let fingerprint = |dir: &Path| {
+            let mut parts = Vec::new();
+            push_dir_signature(&mut parts, dir, FINGERPRINT_DEPTH);
+            parts.join("|")
+        };
+
+        let first = fingerprint(&conf);
+        assert_eq!(first, fingerprint(&conf));
 
         std::fs::write(vhosts.join("a.conf"), "server {}\n").expect("写入站点配置失败");
-        assert_ne!(first, fingerprint_scoped(&config, &vhosts));
+        assert_ne!(first, fingerprint(&conf));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn test_cache_matches_only_same_fingerprint() {
+        let mut cache = std::collections::BTreeMap::new();
+        cache.insert("nginx-126".to_string(), "abc".to_string());
+        assert!(cache_matches(&cache, "nginx-126", "abc"));
+        assert!(!cache_matches(&cache, "nginx-126", "def"));
+        assert!(!cache_matches(&cache, "nginx-other", "abc"));
     }
 
     #[test]
@@ -545,6 +677,44 @@ mod tests {
         version.config_file = config.display().to_string();
         assert_eq!(pid_file_path(&version), dir.join("run").join("custom.pid"));
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn confirm_ready_checks_pid_file() {
+        let dir = std::env::temp_dir().join(format!("rt-sm-nginx-ready-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("创建测试目录失败");
+        let pid_file = dir.join("nginx.pid");
+        let identity = ProcessIdentity {
+            pid: 4_321,
+            image_path: "D:/nginx/nginx.exe".to_string(),
+            creation_time: 0,
+        };
+        let mut instance = NginxInstance {
+            version_id: "nginx-126".to_string(),
+            version_name: "Nginx 1.26.3".to_string(),
+            port: 80,
+            started_at: String::new(),
+            root: "D:/nginx/126".to_string(),
+            nginx_exe: "D:/nginx/126/nginx.exe".to_string(),
+            config_file: "D:/nginx/126/conf/nginx.conf".to_string(),
+            pid_file: pid_file.display().to_string(),
+            identity,
+            ready: false,
+        };
+
+        // 未写出 PID 文件：仍在启动中。
+        assert!(!confirm_ready(&instance));
+        // PID 文件属于其他进程：不算就绪。
+        std::fs::write(&pid_file, "9999\n").expect("写入 PID 文件失败");
+        assert!(!confirm_ready(&instance));
+        // PID 与实例主进程一致：就绪。
+        std::fs::write(&pid_file, "4321\n").expect("写入 PID 文件失败");
+        assert!(confirm_ready(&instance));
+        // 已就绪的实例直接返回。
+        instance.ready = true;
+        let _ = std::fs::remove_file(&pid_file);
+        assert!(confirm_ready(&instance));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

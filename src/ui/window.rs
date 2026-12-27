@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.9";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.10";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -1464,7 +1464,8 @@ fn show_main_window(hwnd: HWND) {
 
 fn nginx_state_text(state: &state::AppState) -> String {
     match state.nginx.as_ref() {
-        Some(instance) => format!("运行中（PID {}）", instance.identity.pid),
+        Some(instance) if instance.ready => format!("运行中（PID {}）", instance.identity.pid),
+        Some(instance) => format!("启动中（PID {}）", instance.identity.pid),
         None => "未运行".to_string(),
     }
 }
@@ -2463,6 +2464,10 @@ fn on_stats_timer(hwnd: HWND) {
 }
 
 fn on_monitor_timer(hwnd: HWND) {
+    // 启动 / 停止 / 重启期间进程正在被创建或结束，此时校验身份只会产生误报。
+    if state::with_state(|state| state.busy).unwrap_or(false) {
+        return;
+    }
     let exited = state::with_state(|state| {
         let mut exited = Vec::new();
         state.fastcgi.retain(|instance| {
@@ -2490,6 +2495,25 @@ fn on_monitor_timer(hwnd: HWND) {
         ));
     }
     if !exited.is_empty() {
+        invalidate(hwnd);
+    }
+
+    let became_ready = state::with_state(|state| {
+        let instance = state.nginx.as_ref()?;
+        if instance.ready || !nginx_runtime::confirm_ready(instance) {
+            return None;
+        }
+        let detail = (instance.version_name.clone(), instance.identity.pid);
+        if let Some(instance) = state.nginx.as_mut() {
+            instance.ready = true;
+        }
+        state.set_status(format!("Nginx 已就绪：PID {}", detail.1));
+        Some(detail)
+    })
+    .flatten();
+
+    if let Some((name, pid)) = became_ready {
+        logs::info(format!("Nginx 已就绪：{name} PID {pid}"));
         invalidate(hwnd);
     }
 

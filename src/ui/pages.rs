@@ -306,13 +306,15 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
 
     let running = context.fastcgi.len();
     let nginx_status = match context.nginx {
-        Some(instance) => format!("运行中 · PID {}", instance.identity.pid),
+        Some(instance) if instance.ready => format!("运行中 · PID {}", instance.identity.pid),
+        Some(instance) => format!("启动中 · PID {}", instance.identity.pid),
         None => "未启动".to_string(),
     };
-    let overall = match (context.nginx.is_some(), running) {
-        (true, count) if count > 0 => "PHP 与 Nginx 运行中",
-        (true, _) => "Nginx 运行中",
-        (false, count) if count > 0 => "PHP 运行中",
+    let overall = match (context.nginx, running) {
+        (Some(instance), _) if !instance.ready => "Nginx 启动中",
+        (Some(_), count) if count > 0 => "PHP 与 Nginx 运行中",
+        (Some(_), _) => "Nginx 运行中",
+        (None, count) if count > 0 => "PHP 运行中",
         _ => "未启动",
     };
     let cards: [(&str, [(&str, String); 3]); 3] = [

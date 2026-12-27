@@ -35,6 +35,14 @@ impl ProcessIdentity {
             .map(|name| name.to_string_lossy().to_string())
             .unwrap_or_else(|| self.image_path.clone())
     }
+
+    /// 映像路径是否与给定路径一致（忽略大小写与斜杠方向）。
+    ///
+    /// 用于识别失效的 PID 文件：PID 可能已被其他程序复用，只有映像路径匹配
+    /// 才能确认「该目录的 Nginx 仍在运行」。
+    pub fn matches_image(&self, path: &str) -> bool {
+        paths_equal(&self.image_path, path)
+    }
 }
 
 pub fn query_identity(pid: u32) -> Option<ProcessIdentity> {

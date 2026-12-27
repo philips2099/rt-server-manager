@@ -132,8 +132,17 @@ impl AppState {
 
     /// 底部状态栏左侧文本，只反映真实已运行的服务。
     pub fn service_status_text(&self) -> String {
-        let nginx = self.nginx.is_some();
         let php = self.fastcgi.len();
+        if let Some(instance) = self.nginx.as_ref()
+            && !instance.ready
+        {
+            return if php == 0 {
+                "服务状态：Nginx 启动中".to_string()
+            } else {
+                format!("服务状态：Nginx 启动中 · PHP {php} 个实例")
+            };
+        }
+        let nginx = self.nginx.is_some();
 
         match (nginx, php) {
             (false, 0) => "服务状态：未启动".to_string(),

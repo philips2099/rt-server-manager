@@ -3,7 +3,7 @@
 Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界面，不需要 Node.js、Electron 或 WebView，
 在同一个窗口里完成版本登记、网站配置、一键启停、日志查看与环境诊断。
 
-当前版本 **1.1.9** ｜ 更新记录见 [CHANGELOG.md](CHANGELOG.md)
+当前版本 **1.1.10** ｜ 更新记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ![控制中心](docs/images/dashboard.png)
 
@@ -145,7 +145,7 @@ git push origin v1.1.9
 
 ## 更新记录
 
-见 [CHANGELOG.md](CHANGELOG.md)，当前版本 **1.1.9**。
+见 [CHANGELOG.md](CHANGELOG.md)，当前版本 **1.1.10**。
 
 ## 作者
 
