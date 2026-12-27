@@ -20,7 +20,7 @@
 RT Server Manager 是一款运行于 Windows 系统的轻量级本地 PHP + Nginx
 环境管理软件。
 
-用户通过一个独立的 `rt.exe`，完成本地 PHP 和 Nginx
+用户通过一个独立的 `RtServerManager.exe`，完成本地 PHP 和 Nginx
 服务的安装目录管理、版本管理、网站管理、服务启动、停止、重启、日志查看、配置管理和运行状态监控。
 
 软件采用绿色便携式设计，不依赖浏览器，不需要安装 Node.js，不需要运行
@@ -133,12 +133,12 @@ HTTPS 只预留未来扩展的数据结构和模块接口，不在第一版显�
 
 ## 2.3 程序运行方式
 
-最终程序为 `rt.exe`，用户双击即可启动。
+最终程序为 `RtServerManager.exe`，用户双击即可启动。
 
 RT 自身不需要安装 PHP、Nginx 或数据库。PHP 和 Nginx 使用独立目录，RT
 负责发现、登记、配置和启动它们。
 
-RT 主程序应尽量保持单文件，不要求将 PHP 和 Nginx 打包进 RT.exe。
+RT 主程序应尽量保持单文件，不要求将 PHP 和 Nginx 打包进 RtServerManager.exe。
 
 ------------------------------------------------------------------------
 
@@ -148,7 +148,7 @@ RT 主程序应尽量保持单文件，不要求将 PHP 和 Nginx 打包进 RT.e
 
 ``` text
 RT/
-├── rt.exe
+├── RtServerManager.exe
 ├── config/
 │   ├── app.json
 │   ├── sites.json
@@ -1254,7 +1254,7 @@ Codex、TRAE 或其他 AI 编程助手在本项目中必须遵循：
 
 RT Server Manager 1.0 必须具备：
 
--   一个独立的 `rt.exe`。
+-   一个独立的 `RtServerManager.exe`。
 -   Windows 原生桌面界面。
 -   绿色便携式目录。
 -   多版本 PHP 管理。
@@ -1277,7 +1277,7 @@ RT Server Manager 1.0 必须具备：
 
 第一版不实现 HTTPS 管理，但保留未来扩展能力。
 
-最终目标：用户只需要运行 `rt.exe`，就能够管理本地所有登记的 PHP
+最终目标：用户只需要运行 `RtServerManager.exe`，就能够管理本地所有登记的 PHP
 版本、Nginx 版本和网站，不需要手动频繁操作命令行。
 
 ------------------------------------------------------------------------

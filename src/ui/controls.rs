@@ -1,11 +1,11 @@
 //! GDI 绘制基础封装。所有资源在函数内创建并释放，调用方只关心颜色和矩形。
 
-use windows_sys::Win32::Foundation::{COLORREF, RECT};
+use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreatePen, CreateSolidBrush, DT_CALCRECT,
     DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, Ellipse, FillRect,
-    GetStockObject, HDC, HFONT, HGDIOBJ, NULL_BRUSH, NULL_PEN, PS_SOLID, RoundRect, SRCCOPY,
-    SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    GetStockObject, HDC, HFONT, HGDIOBJ, LineTo, MoveToEx, NULL_BRUSH, NULL_PEN, PS_SOLID, Polygon,
+    RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 
 use crate::platform::wide;
@@ -98,6 +98,41 @@ pub fn fill_ellipse(hdc: HDC, area: &RECT, color: COLORREF) {
 pub fn hline(hdc: HDC, left: i32, right: i32, y: i32, color: COLORREF, thickness: i32) {
     let line = rect(left, y, right, y + thickness.max(1));
     fill_rect(hdc, &line, color);
+}
+
+/// 绘制实心多边形（波形图线下填充区域）。
+pub fn fill_polygon(hdc: HDC, points: &[(i32, i32)], color: COLORREF) {
+    if points.len() < 3 {
+        return;
+    }
+    let points: Vec<POINT> = points.iter().map(|(x, y)| POINT { x: *x, y: *y }).collect();
+    unsafe {
+        let brush = CreateSolidBrush(color);
+        let pen = GetStockObject(NULL_PEN);
+        let old_brush = SelectObject(hdc, brush as HGDIOBJ);
+        let old_pen = SelectObject(hdc, pen);
+        Polygon(hdc, points.as_ptr(), points.len() as i32);
+        SelectObject(hdc, old_pen);
+        SelectObject(hdc, old_brush);
+        DeleteObject(brush as HGDIOBJ);
+    }
+}
+
+/// 绘制折线（波形图），少于两个点时什么也不画。
+pub fn polyline(hdc: HDC, points: &[(i32, i32)], color: COLORREF, width: i32) {
+    if points.len() < 2 {
+        return;
+    }
+    unsafe {
+        let pen = CreatePen(PS_SOLID, width.max(1), color);
+        let old_pen = SelectObject(hdc, pen as HGDIOBJ);
+        MoveToEx(hdc, points[0].0, points[0].1, std::ptr::null_mut());
+        for point in &points[1..] {
+            LineTo(hdc, point.0, point.1);
+        }
+        SelectObject(hdc, old_pen);
+        DeleteObject(pen as HGDIOBJ);
+    }
 }
 
 /// 使用透明背景绘制单行或多行文本。

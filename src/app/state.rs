@@ -12,6 +12,7 @@ use crate::nginx::model::NginxVersion;
 use crate::nginx::runtime::NginxInstance;
 use crate::php::fastcgi::FastCgiInstance;
 use crate::php::model::PhpVersion;
+use crate::platform::system_stats::{self, MonitorSample};
 use crate::sites::model::Site;
 use crate::ui::UiRuntime;
 use crate::ui::navigation::NavPage;
@@ -43,6 +44,8 @@ pub struct AppState {
     pub diagnosis: DiagnosisState,
     /// 设置页的备份列表状态。
     pub settings: SettingsState,
+    /// 控制中心波形图的历史采样。
+    pub monitor: MonitorState,
     /// 页面内最近一次操作结果。
     pub status_message: String,
     /// 是否有后台任务正在执行（启动 / 停止服务、配置测试等）。
@@ -71,6 +74,7 @@ impl AppState {
             logs: LogViewState::new(),
             diagnosis: DiagnosisState::default(),
             settings: SettingsState::default(),
+            monitor: MonitorState::new(),
             status_message: String::new(),
             busy: false,
         }
@@ -200,6 +204,37 @@ pub struct SettingsState {
     pub backups: Vec<BackupEntry>,
     pub selected: usize,
     pub scroll: usize,
+}
+
+/// 控制中心波形图状态：定时采样 CPU / 内存 / 网络并保留最近约 3 分钟。
+pub struct MonitorState {
+    sampler: system_stats::StatsSampler,
+    pub samples: Vec<MonitorSample>,
+}
+
+impl MonitorState {
+    pub fn new() -> Self {
+        Self {
+            sampler: system_stats::StatsSampler::new(),
+            samples: Vec::new(),
+        }
+    }
+
+    /// 采样一次并追加到历史，超过上限时丢弃最旧的点。
+    pub fn sample(&mut self) {
+        let sample = self.sampler.sample();
+        self.samples.push(sample);
+        if self.samples.len() > system_stats::HISTORY {
+            self.samples
+                .drain(..self.samples.len() - system_stats::HISTORY);
+        }
+    }
+}
+
+impl Default for MonitorState {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 static STATE: OnceLock<Mutex<AppState>> = OnceLock::new();

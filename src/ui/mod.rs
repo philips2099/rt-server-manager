@@ -48,6 +48,7 @@ pub struct FontSet {
     pub nav_active: isize,
     pub page_title: isize,
     pub card_title: isize,
+    pub value: isize,
     pub body: isize,
     pub small: isize,
 }
@@ -60,6 +61,7 @@ impl FontSet {
             nav_active: create_font(14, FW_SEMIBOLD, dpi),
             page_title: create_font(21, FW_SEMIBOLD, dpi),
             card_title: create_font(14, FW_SEMIBOLD, dpi),
+            value: create_font(16, FW_SEMIBOLD, dpi),
             body: create_font(13, FW_NORMAL, dpi),
             small: create_font(12, FW_NORMAL, dpi),
         }
@@ -72,6 +74,7 @@ impl FontSet {
             self.nav_active,
             self.page_title,
             self.card_title,
+            self.value,
             self.body,
             self.small,
         ] {
@@ -101,6 +104,11 @@ impl FontSet {
 
     pub fn card_title(&self) -> HFONT {
         self.card_title as HFONT
+    }
+
+    /// 指标卡片的当前数值，比卡片标题略大、比页面标题小。
+    pub fn value(&self) -> HFONT {
+        self.value as HFONT
     }
 
     pub fn body(&self) -> HFONT {

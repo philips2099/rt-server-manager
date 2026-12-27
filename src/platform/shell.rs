@@ -55,8 +55,17 @@ pub fn pick_folder(owner: HWND, title: &str) -> Option<PathBuf> {
 
 /// 用系统默认程序打开文件或目录。
 pub fn open_path(path: &Path) -> Result<(), String> {
+    open_target(&path.display().to_string())
+}
+
+/// 用系统默认浏览器打开网址。
+pub fn open_url(url: &str) -> Result<(), String> {
+    open_target(url)
+}
+
+fn open_target(display: &str) -> Result<(), String> {
     let operation = wide("open");
-    let target = wide(&path.display().to_string());
+    let target = wide(display);
     unsafe {
         let result = ShellExecuteW(
             std::ptr::null_mut(),
@@ -70,8 +79,7 @@ pub fn open_path(path: &Path) -> Result<(), String> {
             Ok(())
         } else {
             Err(format!(
-                "无法打开 {}（ShellExecute 返回 {}）",
-                path.display(),
+                "无法打开 {display}（ShellExecute 返回 {}）",
                 result as isize
             ))
         }

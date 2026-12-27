@@ -1,4 +1,4 @@
-//! 绿色便携目录约定：所有运行时数据都相对于 rt.exe 所在目录。
+//! 绿色便携目录约定：所有运行时数据都相对于 RtServerManager.exe 所在目录。
 
 use std::path::{Path, PathBuf};
 

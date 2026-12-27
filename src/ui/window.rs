@@ -63,16 +63,18 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.8";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.9";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
 const TIMER_LOG: usize = 2;
 const TIMER_BLINK: usize = 3;
+const TIMER_STATS: usize = 4;
 const LOG_REFRESH_MIN_MS: u32 = 300;
 const LOG_REFRESH_MAX_MS: u32 = 5_000;
 const MONITOR_INTERVAL_MS: u32 = 2_000;
 const BLINK_INTERVAL_MS: u32 = 550;
+const STATS_INTERVAL_MS: u32 = 1_000;
 
 /// 绿色圆点闪烁状态：true 表示当前处于「显示」相位。
 static BLINK_ON: AtomicBool = AtomicBool::new(true);
@@ -80,7 +82,8 @@ static BLINK_ON: AtomicBool = AtomicBool::new(true);
 const DEFAULT_CLIENT_WIDTH: i32 = 1040;
 const DEFAULT_CLIENT_HEIGHT: i32 = 700;
 const MIN_CLIENT_WIDTH: i32 = 920;
-const MIN_CLIENT_HEIGHT: i32 = 600;
+// 控制中心在顶部三张卡片下还有 CPU / 内存 / 网络波形图，最小高度需保证运行日志仍可见。
+const MIN_CLIENT_HEIGHT: i32 = 680;
 
 /// 单帧绘制所需的只读快照，避免在绘制过程中长时间持有全局锁。
 struct Snapshot {
@@ -107,6 +110,7 @@ struct Snapshot {
     log_lines: Vec<String>,
     log_scroll: usize,
     recent_logs: Vec<String>,
+    monitor_samples: Vec<crate::platform::system_stats::MonitorSample>,
     hover_diagnosis_action: Option<DiagnosisAction>,
     diag_items: Vec<crate::diagnostics::CheckItem>,
     diag_selected: usize,
@@ -190,7 +194,11 @@ pub fn run() -> AppResult<()> {
         }
         SetTimer(hwnd, TIMER_LOG, interval, None);
         SetTimer(hwnd, TIMER_BLINK, BLINK_INTERVAL_MS, None);
+        SetTimer(hwnd, TIMER_STATS, STATS_INTERVAL_MS, None);
     }
+
+    // 先采一次样本，控制中心打开时波形图就有基线。
+    state::with_state(|state| state.monitor.sample());
 
     let tooltip =
         state::with_state(|state| format!("RT Server Manager · {}", state.service_status_text()))
@@ -404,6 +412,7 @@ unsafe extern "system" fn window_proc(
             match wparam {
                 TIMER_LOG => on_log_timer(hwnd),
                 TIMER_BLINK => on_blink_timer(hwnd),
+                TIMER_STATS => on_stats_timer(hwnd),
                 _ => on_monitor_timer(hwnd),
             }
             0
@@ -530,11 +539,12 @@ fn render(hwnd: HWND, target: HDC) {
                     .into_iter()
                     .filter(|line| !line.contains("切换到页面"))
                     .collect();
-                if lines.len() > 16 {
-                    lines.drain(..lines.len() - 16);
+                if lines.len() > 8 {
+                    lines.drain(..lines.len() - 8);
                 }
                 lines
             },
+            monitor_samples: state.monitor.samples.clone(),
             hover_diagnosis_action: state.ui.hover_diagnosis_action(),
             diag_items: state
                 .diagnosis
@@ -646,6 +656,7 @@ fn render(hwnd: HWND, target: HDC) {
                 log_lines: &snapshot.log_lines,
                 log_scroll: snapshot.log_scroll,
                 recent_logs: &snapshot.recent_logs,
+                monitor_samples: &snapshot.monitor_samples,
                 diag_items: &snapshot.diag_items,
                 diag_selected: snapshot.diag_selected,
                 diag_running: snapshot.diag_running,
@@ -1421,6 +1432,12 @@ fn handle_settings_action(hwnd: HWND, action: SettingsAction) {
         }
         SettingsAction::RefreshBackups => {
             state::with_state(actions::refresh_backups);
+            None
+        }
+        SettingsAction::OpenHomepage => {
+            if let Err(error) = shell::open_url(settings_page::HOMEPAGE_URL) {
+                dialogs::error(hwnd, "打开项目主页失败", &error);
+            }
             None
         }
     };
@@ -2431,6 +2448,18 @@ fn report_result(hwnd: HWND, result: Option<Result<String, String>>, error_title
         dialogs::error(hwnd, error_title, &error);
     }
     invalidate(hwnd);
+}
+
+/// 每秒采样一次 CPU / 内存 / 网络；只有控制中心可见时才重绘。
+fn on_stats_timer(hwnd: HWND) {
+    let dashboard = state::with_state(|state| {
+        state.monitor.sample();
+        state.page == NavPage::Dashboard
+    })
+    .unwrap_or(false);
+    if dashboard {
+        invalidate(hwnd);
+    }
 }
 
 fn on_monitor_timer(hwnd: HWND) {

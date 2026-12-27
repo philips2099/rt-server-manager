@@ -23,14 +23,15 @@ pub enum SettingsAction {
     DeleteBackup,
     OpenBackupDir,
     RefreshBackups,
+    OpenHomepage,
 }
+
+/// 版本信息行点击后打开的仓库地址。
+pub const HOMEPAGE_URL: &str = "https://github.com/philips2099/rt-server-manager";
 
 const TOGGLES: [(SettingsAction, &str); 4] = [
     (SettingsAction::ToggleTray, "关闭窗口时隐藏到托盘"),
-    (
-        SettingsAction::ToggleAutoBackup,
-        "修改前自动备份（内容变化时才备份）",
-    ),
+    (SettingsAction::ToggleAutoBackup, "修改前自动备份"),
     (SettingsAction::ToggleAutoStart, "开机启动 RT"),
     (SettingsAction::ToggleAutoMonitor, "自动检测服务状态"),
 ];
@@ -64,6 +65,8 @@ pub struct SettingsView {
     /// 只读配置行（不含开关，最后一行是版本信息）。
     pub rows: Vec<(String, String)>,
     pub rows_rect: RECT,
+    /// 版本信息行的点击区域，点击后打开作者仓库。
+    pub homepage_rect: RECT,
     /// 右侧「操作系统信息」卡片，与配置卡片同高同宽。
     pub os_rect: RECT,
     pub os_rows_rect: RECT,
@@ -104,7 +107,7 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
         ("默认 Nginx 版本".to_string(), data.default_nginx.clone()),
         (
             "版本信息".to_string(),
-            format!("{} · By philips2099", env!("CARGO_PKG_VERSION")),
+            format!("{} · By philips2099 ↗", env!("CARGO_PKG_VERSION")),
         ),
     ];
 
@@ -151,6 +154,13 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
         top: y,
         right: config_rect.right,
         bottom: config_rect.bottom,
+    };
+    // 版本信息是最后一行：整行可点击，点击后在默认浏览器打开作者仓库。
+    let homepage_rect = RECT {
+        left: rows_rect.left + scale(18, dpi),
+        top: rows_rect.top + row_height * (rows.len() as i32 - 1),
+        right: rows_rect.right - scale(18, dpi),
+        bottom: rows_rect.top + row_height * rows.len() as i32,
     };
     let os_rows_rect = RECT {
         left: os_rect.left + padding,
@@ -240,6 +250,7 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
         toggles,
         rows,
         rows_rect,
+        homepage_rect,
         os_rect,
         os_rows_rect,
         backup_rect,
@@ -251,6 +262,13 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
 }
 
 pub fn hit_action(view: &SettingsView, x: i32, y: i32) -> Option<SettingsAction> {
+    if x >= view.homepage_rect.left
+        && x < view.homepage_rect.right
+        && y >= view.homepage_rect.top
+        && y < view.homepage_rect.bottom
+    {
+        return Some(SettingsAction::OpenHomepage);
+    }
     for toggle in &view.toggles {
         if x >= toggle.rect.left
             && x < toggle.rect.right
@@ -352,6 +370,16 @@ pub fn draw(
             right: view.rows_rect.right - scale(22, dpi),
             bottom: y + scale(28, dpi),
         };
+        // 版本信息行可点击打开作者仓库，用强调色与悬停底色标识。
+        let is_link = label == "版本信息";
+        if is_link && hover == Some(SettingsAction::OpenHomepage) {
+            let inset = RECT {
+                left: row.left - scale(6, dpi),
+                right: row.right + scale(6, dpi),
+                ..row
+            };
+            controls::fill_round_rect(hdc, &inset, scale(4, dpi), theme.nav_item_hover);
+        }
         controls::draw_text(
             hdc,
             label,
@@ -365,7 +393,11 @@ pub fn draw(
             value,
             row,
             fonts.body(),
-            theme.text_primary,
+            if is_link {
+                theme.accent
+            } else {
+                theme.text_primary
+            },
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
         y += scale(28, dpi);
@@ -686,6 +718,21 @@ mod tests {
         );
         assert!(view.rows.last().unwrap().1.contains("philips2099"));
         assert_eq!(view.toggles.len(), 4);
+    }
+
+    #[test]
+    fn version_row_opens_homepage() {
+        let layout = layout::compute(1180, 760, 96);
+        let config = AppConfig::default();
+        let backups: Vec<BackupEntry> = Vec::new();
+        let view = build(&layout, 96, &data(&config, &backups));
+        let rect = view.homepage_rect;
+        assert_eq!(
+            hit_action(&view, rect.left + 2, rect.top + 2),
+            Some(SettingsAction::OpenHomepage)
+        );
+        assert_eq!(view.toggles[1].label, "修改前自动备份");
+        assert!(HOMEPAGE_URL.starts_with("https://github.com/philips2099/"));
     }
 
     #[test]

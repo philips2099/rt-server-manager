@@ -3,7 +3,7 @@
 Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界面，不需要 Node.js、Electron 或 WebView，
 在同一个窗口里完成版本登记、网站配置、一键启停、日志查看与环境诊断。
 
-当前版本 **1.1.8** ｜ 更新记录见 [CHANGELOG.md](CHANGELOG.md)
+当前版本 **1.1.9** ｜ 更新记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ![控制中心](docs/images/dashboard.png)
 
@@ -14,7 +14,7 @@ Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界�
 - **停止可控**：一键停止 / 退出前先列出受影响的实例；Nginx 优先优雅停止，超时再快速停止。
 - **本地安全**：站点与 FastCGI 只监听 `127.0.0.1`；端口冲突只报告占用进程，不自动结束任何外部进程。
 - **配置保护**：写配置前自动备份（仅在内容变化时），支持手动备份与恢复；解析失败不会覆盖原文件。
-- **原生性能**：Rust + Win32 GDI 自绘界面，单文件 `rt.exe`，无运行时依赖。
+- **原生性能**：Rust + Win32 GDI 自绘界面，单文件 `RtServerManager.exe`，无运行时依赖。
 
 ## 界面预览
 
@@ -42,11 +42,11 @@ Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界�
 
 - Windows 10 / Windows 11 x64
 - 本机已有 PHP（需要 `php-cgi.exe`）与 Nginx，或把它们分别放到程序目录的 `php\`、`nginx\` 子目录下
-- 无需安装任何运行时；`rt.exe` 可直接复制运行
+- 无需安装任何运行时；`RtServerManager.exe` 可直接复制运行
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/philips2099/rt-server-manager/releases) 下载最新的 `rt.exe`。
+1. 从 [Releases](https://github.com/philips2099/rt-server-manager/releases) 下载最新的 `RtServerManager.exe`。
 2. 放到一个可写目录（例如 `D:\RT`）后双击运行。首次运行会自动创建 `config\` 与 `logs\`。
 3. 「Nginx 管理」→ 添加 Nginx 目录；「PHP 管理」→ 添加 PHP 目录。RT 会检测版本并登记。
 4. 「网站管理」→ 添加网站：名称、域名、根目录、HTTP 端口、下拉选择 PHP 版本（也可选「纯静态」）→ 点「启用」。
@@ -85,7 +85,7 @@ access_log logs/rt-<域名>-access.log;   # 日志中心里的站点日志来源
 
 ```
 RT目录\
-  rt.exe
+  RtServerManager.exe
   config\
     app.json                 # 主配置（开关、刷新间隔、默认 Nginx 等）
     sites.json               # 网站登记
@@ -134,7 +134,7 @@ cargo build --release
 
 ## 发布
 
-推送 `v*` 形式的标签后，GitHub Actions 会自动构建 `rt.exe` 并创建 Release，更新记录取自本仓库的 `CHANGELOG.md`：
+推送 `v*` 形式的标签后，GitHub Actions 会自动构建 `RtServerManager.exe` 并创建 Release，更新记录取自本仓库的 `CHANGELOG.md`：
 
 ```powershell
 git tag -a v1.1.9 -m "RT Server Manager 1.1.9"
@@ -145,7 +145,7 @@ git push origin v1.1.9
 
 ## 更新记录
 
-见 [CHANGELOG.md](CHANGELOG.md)，当前版本 **1.1.8**。
+见 [CHANGELOG.md](CHANGELOG.md)，当前版本 **1.1.9**。
 
 ## 作者
 

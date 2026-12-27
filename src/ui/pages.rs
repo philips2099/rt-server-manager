@@ -64,6 +64,7 @@ pub struct PageContext<'a> {
     pub log_lines: &'a [String],
     pub log_scroll: usize,
     pub recent_logs: &'a [String],
+    pub monitor_samples: &'a [crate::platform::system_stats::MonitorSample],
     pub hover_log_action: Option<LogsAction>,
     pub diag_items: &'a [CheckItem],
     pub diag_selected: usize,
@@ -288,7 +289,7 @@ fn draw_diagnosis(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContex
 fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>) {
     let gap = scale(16, context.dpi);
     let card_width = ((body.right - body.left) - gap * 2) / 3;
-    let card_height = scale(170, context.dpi);
+    let card_height = scale(dashboard_page::CARDS_HEIGHT, context.dpi);
 
     let has_running = context.nginx.is_some() || !context.fastcgi.is_empty();
     let controls_view = dashboard_page::build(body, context.dpi, context.busy, has_running);
@@ -376,7 +377,16 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
         draw_kv_rows(hdc, rows_area, theme, context, rows.as_slice());
     }
 
-    let note_top = controls_view.cards_top + card_height + gap;
+    // 三张卡片下方是 CPU / 内存 / 网络波形图，宽度与上方卡片一致。
+    let stats_view = dashboard_page::build_stats(
+        body,
+        context.dpi,
+        controls_view.cards_top,
+        context.monitor_samples,
+    );
+    dashboard_page::draw_stats(hdc, &stats_view, theme, &context.fonts, context.dpi);
+
+    let note_top = stats_view.log_top;
     let note_area = RECT {
         left: body.left,
         top: note_top,

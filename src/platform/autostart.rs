@@ -1,4 +1,4 @@
-//! 开机启动：维护当前用户 `Run` 注册表项，指向当前 rt.exe。
+//! 开机启动：维护当前用户 `Run` 注册表项，指向当前 RtServerManager.exe。
 
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE, REG_SZ, RegCloseKey,

@@ -31,6 +31,12 @@ pub struct Theme {
     pub success_soft: COLORREF,
     pub danger: COLORREF,
     pub disabled_bg: COLORREF,
+    /// 波形图网格线。
+    pub chart_grid: COLORREF,
+    /// 波形图折线（比强调色更浅）。
+    pub chart_line: COLORREF,
+    /// 波形图折线下方的填充区域（浅蓝，等效半透明）。
+    pub chart_fill: COLORREF,
 }
 
 impl Theme {
@@ -59,6 +65,9 @@ impl Theme {
             success_soft: rgb(134, 239, 172),
             danger: rgb(220, 38, 38),
             disabled_bg: rgb(249, 250, 251),
+            chart_grid: rgb(236, 239, 242),
+            chart_line: rgb(96, 165, 202),
+            chart_fill: rgb(224, 240, 250),
         }
     }
 
