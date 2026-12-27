@@ -36,6 +36,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ steps.target.outputs.tag }}
+          fetch-depth: 0
 
       - name: 安装 Rust stable
         uses: dtolnay/rust-toolchain@stable
@@ -54,23 +55,47 @@ jobs:
         run: |
           $tag = "${{ steps.target.outputs.tag }}"
           $path = "release-notes.md"
-          $lines = @()
-          if (Test-Path CHANGELOG.md) { $lines = Get-Content CHANGELOG.md }
-          $pattern = "^##\s+" + [regex]::Escape($tag) + "\b"
-          $index = -1
-          for ($i = 0; $i -lt $lines.Count; $i++) {
-            if ($lines[$i] -match $pattern) { $index = $i; break }
+
+          # 优先用标签提交里的 CHANGELOG.md；旧标签没有该文件时，改从默认分支读取。
+          $text = ""
+          if (Test-Path CHANGELOG.md) {
+            $text = Get-Content CHANGELOG.md -Raw -Encoding utf8
           }
-          if ($index -lt 0) {
-            "未在 CHANGELOG.md 中找到 $tag 的更新记录。" | Set-Content $path -Encoding utf8
-          } else {
-            $body = @($lines[$index])
-            for ($i = $index + 1; $i -lt $lines.Count; $i++) {
-              if ($lines[$i] -match "^##\s+") { break }
-              $body += $lines[$i]
+          if ([string]::IsNullOrWhiteSpace($text)) {
+            try {
+              $text = (git show origin/master:CHANGELOG.md) -join "`n"
+              Write-Output "CHANGELOG 来自 origin/master"
+            } catch {
+              Write-Output "无法从 origin/master 读取 CHANGELOG：$($_.Exception.Message)"
             }
-            ($body -join "`n").Trim() | Set-Content $path -Encoding utf8
           }
+
+          $body = ""
+          if (-not [string]::IsNullOrWhiteSpace($text)) {
+            $lines = $text -split "`r?`n"
+            $pattern = "^##\s+" + [regex]::Escape($tag) + "\b"
+            $index = -1
+            for ($i = 0; $i -lt $lines.Count; $i++) {
+              if ($lines[$i] -match $pattern) { $index = $i; break }
+            }
+            if ($index -ge 0) {
+              $collected = @($lines[$index] -replace "^##\s+", "### ")
+              for ($i = $index + 1; $i -lt $lines.Count; $i++) {
+                if ($lines[$i] -match "^##\s+") { break }
+                $collected += $lines[$i]
+              }
+              $body = ($collected -join "`n").Trim()
+            }
+          }
+
+          if ([string]::IsNullOrWhiteSpace($body)) {
+            $body = "RT Server Manager $tag`n`n完整更新记录见仓库 CHANGELOG.md。"
+            Write-Output "未找到 $tag 的更新记录，使用兜底说明。"
+          } else {
+            Write-Output "已提取 $tag 的更新记录。"
+          }
+
+          $body | Set-Content -Path $path -Encoding utf8
           Get-Content $path
 
       - name: 创建 GitHub Release
