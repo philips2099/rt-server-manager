@@ -1,8 +1,8 @@
 [package]
 name = "rt-server-manager"
-version = "1.1.5"
+version = "1.1.6"
 edition = "2024"
-description = "RT Server Manager 1.1.5 - Windows 本地 PHP + Nginx 环境管理工具"
+description = "RT Server Manager 1.1.6 - Windows 本地 PHP + Nginx 环境管理工具"
 publish = false
 
 [[bin]]
@@ -19,6 +19,7 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_DataExchange",
+    "Win32_System_Diagnostics_ToolHelp",
     "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Ole",

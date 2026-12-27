@@ -110,8 +110,77 @@ pub fn run() -> AppResult<()> {
 
     app_state.selected_site = app_state.sites.first().map(|site| site.id.clone());
 
+    startup_preflight(&mut app_state);
+
     state::init_global(app_state)?;
     ui::window::run()
+}
+
+/// 应用启动时执行一次启动前检查：默认 Nginx 版本、目录布局、未登记站点配置、停用站点残留。
+///
+/// 这些工作原先在一键启动时重复执行，前移到启动阶段后一键启动只需启动进程。
+/// 结果全部写入运行日志；失败只记录告警，不阻断 RT 启动。
+fn startup_preflight(app_state: &mut AppState) {
+    let Some(nginx) = app_state
+        .config
+        .default_nginx_version_id
+        .as_deref()
+        .and_then(|id| {
+            app_state
+                .nginx_versions
+                .iter()
+                .find(|version| version.id == id)
+        })
+        .or_else(|| app_state.nginx_versions.first())
+        .cloned()
+    else {
+        logs::warn("启动检查：没有可用的 Nginx 版本登记，跳过目录与站点配置检查");
+        return;
+    };
+
+    logs::info(format!(
+        "启动检查：使用 Nginx {}（{}）",
+        nginx.name, nginx.root
+    ));
+
+    match sites::apply::ensure_layout(&nginx, &app_state.paths.backup_dir(), true) {
+        Ok(status) => logs::info(format!("启动检查：Nginx 目录布局 {}", status.summary())),
+        Err(error) => {
+            logs::warn(format!("启动检查：Nginx 目录布局异常：{error}"));
+            return;
+        }
+    }
+
+    match sites::apply::prune_orphans(&nginx.root, &app_state.sites) {
+        Ok(0) => logs::info("启动检查：没有未登记的站点配置"),
+        Ok(count) => logs::info(format!("启动检查：已清理 {count} 个未登记的站点配置")),
+        Err(error) => logs::warn(format!("启动检查：清理未登记站点配置失败：{error}")),
+    }
+
+    let mut deactivated = 0usize;
+    for site in app_state.sites.clone().iter().filter(|site| !site.enabled) {
+        match sites::apply::deactivate(site, &nginx) {
+            Ok(updated) => {
+                deactivated += 1;
+                if let Some(entry) = app_state
+                    .sites
+                    .iter_mut()
+                    .find(|entry| entry.id == updated.id)
+                {
+                    *entry = updated;
+                }
+            }
+            Err(error) => logs::warn(format!(
+                "启动检查：停用站点 {} 的配置处理失败：{error}",
+                site.name
+            )),
+        }
+    }
+    if deactivated > 0 {
+        logs::info(format!(
+            "启动检查：已确保 {deactivated} 个停用站点不参与加载"
+        ));
+    }
 }
 
 pub fn report_fatal_error(error: &AppError) {

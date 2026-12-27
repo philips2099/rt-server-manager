@@ -14,13 +14,12 @@ use crate::nginx::config::{self as nginx_config, NginxVersionsFile};
 use crate::nginx::detector::NginxDetection;
 use crate::nginx::manager as nginx_manager;
 use crate::nginx::model::NginxVersion;
-use crate::nginx::runtime as nginx_runtime;
 use crate::php::config::{self as php_config, PhpVersionsFile};
 use crate::php::detector::PhpDetection;
-use crate::php::fastcgi;
 use crate::php::ini;
 use crate::php::manager;
 use crate::php::model::PhpVersion;
+use crate::process;
 use crate::sites::config::{self as sites_config, SitesFile};
 use crate::sites::manager as sites_manager;
 use crate::sites::model::Site;
@@ -718,36 +717,28 @@ pub fn save_sites_after_env(state: &mut AppState, sites: Vec<Site>) {
     state.sites = sites;
 }
 
-/// 退出 RT 前停止给定的 RT 管理实例（不影响外部进程）；单步失败只收集错误，继续处理其余实例。
+/// 结束系统中所有 Nginx / PHP 进程，返回可写入运行日志的摘要。
 ///
-/// Nginx 的停止涉及等待主进程退出，与 PHP 的终止一起并行执行，避免退出时串行等待。
-pub fn stop_instances(
-    nginx: Option<&crate::nginx::runtime::NginxInstance>,
-    php: &[fastcgi::FastCgiInstance],
-) -> (usize, Vec<String>) {
-    std::thread::scope(|scope| {
-        let nginx_job =
-            nginx.map(|instance| scope.spawn(move || nginx_runtime::stop(instance).map(|_| ())));
+/// 这是「一键停止 / 退出 RT / 启动前清理」统一使用的实现：会作用于所有同名进程
+/// （包括不是 RT 启动的实例），因此逐个记录 PID 与可执行文件路径。
+pub fn kill_all_services() -> Result<String, String> {
+    let killed = process::kill_by_image_names(&["nginx.exe", "php-cgi.exe"])?;
+    if killed.is_empty() {
+        return Ok("没有正在运行的 Nginx / PHP 进程".to_string());
+    }
 
-        let mut stopped = 0usize;
-        let mut errors = Vec::new();
-        for instance in php {
-            match fastcgi::stop(instance) {
-                Ok(_) => stopped += 1,
-                Err(error) => errors.push(format!("停止 {} 失败：{error}", instance.version_id)),
-            }
-        }
-
-        if let Some(job) = nginx_job {
-            match job.join() {
-                Ok(Ok(())) => stopped += 1,
-                Ok(Err(error)) => errors.push(format!("停止 Nginx 失败：{error}")),
-                Err(_) => errors.push("停止 Nginx 的线程异常退出".to_string()),
-            }
-        }
-
-        (stopped, errors)
-    })
+    for item in &killed {
+        logs::info(format!(
+            "已结束进程 {}（PID {}）：{}",
+            item.exe_name, item.pid, item.image_path
+        ));
+    }
+    let summary = killed
+        .iter()
+        .map(|item| format!("{}(PID {})", item.exe_name, item.pid))
+        .collect::<Vec<_>>()
+        .join("，");
+    Ok(format!("已结束 {} 个进程：{}", killed.len(), summary))
 }
 
 /// 设置项切换。

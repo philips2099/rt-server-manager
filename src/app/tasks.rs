@@ -23,10 +23,6 @@ use crate::sites::config::SitesFile;
 use crate::sites::model::Site;
 use crate::sites::{apply as site_apply, config as sites_config};
 
-/// 上次执行 Nginx 目录布局检查 / 孤儿配置清理时的指纹（仅本次运行有效）。
-static LAYOUT_CHECKED: Mutex<Option<String>> = Mutex::new(None);
-static PRUNED: Mutex<Option<String>> = Mutex::new(None);
-
 /// 站点启用 / 停用的后台任务参数。
 pub struct SiteJob {
     pub kind: SiteJobKind,
@@ -290,24 +286,12 @@ impl RealActions {
 }
 
 impl EnvActions for RealActions {
-    fn start_php(&mut self, version: &PhpVersion) -> Result<FastCgiInstance, String> {
-        fastcgi::start(version)
+    fn kill_all_services(&mut self) -> Result<String, String> {
+        crate::app::actions::kill_all_services()
     }
 
-    /// 切换 Nginx 版本时，停止旧实例与启动 PHP 互不依赖，放到同一批并行执行。
-    fn start_php_after_nginx_stop(
-        &mut self,
-        versions: &[PhpVersion],
-        previous: &NginxInstance,
-    ) -> (Result<(), String>, Vec<Result<FastCgiInstance, String>>) {
-        thread::scope(|scope| {
-            let stop = scope.spawn(move || nginx_runtime::stop(previous).map(|_| ()));
-            let starts = self.start_php_many(versions);
-            let stop = stop
-                .join()
-                .unwrap_or_else(|_| Err("停止旧 Nginx 的线程异常退出".to_string()));
-            (stop, starts)
-        })
+    fn start_php(&mut self, version: &PhpVersion) -> Result<FastCgiInstance, String> {
+        fastcgi::start(version)
     }
 
     /// 各版本 FastCGI 相互独立，并行启动以压缩整体耗时；返回顺序与入参一致。
@@ -319,8 +303,8 @@ impl EnvActions for RealActions {
                 .collect();
         }
 
-        let collected: Mutex<Vec<(usize, Result<FastCgiInstance, String>)>> =
-            Mutex::new(Vec::with_capacity(versions.len()));
+        let collected: std::sync::Mutex<Vec<(usize, Result<FastCgiInstance, String>)>> =
+            std::sync::Mutex::new(Vec::with_capacity(versions.len()));
         thread::scope(|scope| {
             for (index, version) in versions.iter().enumerate() {
                 let collected = &collected;
@@ -367,76 +351,6 @@ impl EnvActions for RealActions {
 
     fn start_nginx(&mut self, version: &NginxVersion) -> Result<NginxInstance, String> {
         nginx_runtime::start(version)
-    }
-
-    fn restore_nginx(&mut self, instance: &NginxInstance) -> Option<NginxInstance> {
-        match nginx_runtime::start_instance(instance) {
-            Ok(restored) => {
-                crate::logs::info(format!(
-                    "已恢复切换前的 Nginx：{} PID {}",
-                    restored.version_name, restored.identity.pid
-                ));
-                Some(restored)
-            }
-            Err(error) => {
-                crate::logs::warn(format!("恢复旧 Nginx 失败：{error}"));
-                None
-            }
-        }
-    }
-
-    fn stop_nginx(&mut self, instance: &NginxInstance) -> Result<(), String> {
-        nginx_runtime::stop(instance).map(|_| ())
-    }
-
-    fn prune_sites(&mut self, nginx: &NginxVersion, sites: &[Site]) -> usize {
-        // 配置与站点登记都没变化时，上次清理的结果依然有效，无需重复扫描目录。
-        let mut fingerprint = nginx_runtime::config_fingerprint(nginx);
-        fingerprint.push_str("|sites:");
-        for site in sites {
-            fingerprint.push_str(&site.id);
-            fingerprint.push(if site.enabled { '+' } else { '-' });
-        }
-        let unchanged = PRUNED
-            .lock()
-            .map(|guard| guard.as_deref() == Some(fingerprint.as_str()))
-            .unwrap_or(false);
-        if unchanged {
-            return 0;
-        }
-
-        let count = match site_apply::prune_orphans(&nginx.root, sites) {
-            Ok(count) => count,
-            Err(error) => {
-                crate::logs::warn(error);
-                0
-            }
-        };
-        if let Ok(mut guard) = PRUNED.lock() {
-            *guard = Some(fingerprint);
-        }
-        count
-    }
-
-    fn ensure_nginx_layout(&mut self, nginx: &NginxVersion) -> Result<String, String> {
-        let fingerprint = nginx_runtime::config_fingerprint(nginx);
-        let unchanged = LAYOUT_CHECKED
-            .lock()
-            .map(|guard| guard.as_deref() == Some(fingerprint.as_str()))
-            .unwrap_or(false);
-        if unchanged {
-            return Ok("配置未变化，已跳过目录布局检查".to_string());
-        }
-
-        let status = site_apply::ensure_layout(nginx, &self.backup_dir, false)?;
-        if let Ok(mut guard) = LAYOUT_CHECKED.lock() {
-            *guard = Some(fingerprint);
-        }
-        Ok(status.summary())
-    }
-
-    fn deactivate_site(&mut self, site: &Site, nginx: &NginxVersion) -> Result<Site, String> {
-        site_apply::deactivate(site, nginx)
     }
 
     fn progress(&mut self, step: &Step) {
@@ -486,16 +400,12 @@ pub fn spawn_env_job(hwnd: HWND, plan: EnvPlan, mode: EnvMode) {
     });
 }
 
-/// 退出 RT 前在工作线程停止已移出状态的 RT 管理实例，完成后通知 UI 线程关闭窗口。
-pub fn spawn_exit_stop(hwnd: HWND, nginx: Option<NginxInstance>, php: Vec<FastCgiInstance>) {
+/// 退出 RT 前在工作线程结束所有 Nginx / PHP 进程，完成后通知 UI 线程关闭窗口。
+pub fn spawn_exit_stop(hwnd: HWND) {
     let hwnd_value = hwnd as isize;
     thread::spawn(move || {
-        let (stopped, errors) = crate::app::actions::stop_instances(nginx.as_ref(), &php);
-        let result = if errors.is_empty() {
-            Ok(format!("已停止 {stopped} 个 RT 管理的服务，正在退出 RT"))
-        } else {
-            Err(errors.join("；"))
-        };
+        let result = crate::app::actions::kill_all_services()
+            .map(|summary| format!("{summary}，正在退出 RT"));
         post(hwnd_value as HWND, TaskResult::ExitReady { result });
     });
 }

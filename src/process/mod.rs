@@ -2,7 +2,10 @@
 
 pub mod ports;
 
-use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, WAIT_OBJECT_0};
+use windows_sys::Win32::Foundation::{CloseHandle, FILETIME, INVALID_HANDLE_VALUE, WAIT_OBJECT_0};
+use windows_sys::Win32::System::Diagnostics::ToolHelp::{
+    CreateToolhelp32Snapshot, PROCESSENTRY32W, Process32FirstW, Process32NextW, TH32CS_SNAPPROCESS,
+};
 use windows_sys::Win32::System::Threading::{
     GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_TERMINATE,
     QueryFullProcessImageNameW, TerminateProcess, WaitForSingleObject,
@@ -132,6 +135,84 @@ pub fn terminate_verified(expected: &ProcessIdentity, timeout_ms: u32) -> Result
         }
         Ok(true)
     }
+}
+
+/// 已被结束的进程信息，用于写入运行日志便于追溯。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KilledProcess {
+    pub pid: u32,
+    pub exe_name: String,
+    pub image_path: String,
+}
+
+/// 结束所有指定映像名的进程（不区分大小写），返回实际结束的进程。
+///
+/// 该函数会作用于系统中所有同名进程（包括不是 RT 启动的实例），
+/// 因此调用方必须把结果写入日志，记录 PID 与可执行文件路径。
+pub fn kill_by_image_names(names: &[&str]) -> Result<Vec<KilledProcess>, String> {
+    let mut targets: Vec<(u32, String)> = Vec::new();
+    unsafe {
+        let snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if snapshot == INVALID_HANDLE_VALUE {
+            return Err(format!("枚举进程失败：{}", std::io::Error::last_os_error()));
+        }
+
+        let mut entry: PROCESSENTRY32W = std::mem::zeroed();
+        entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+        let mut has_entry = Process32FirstW(snapshot, &mut entry) != 0;
+        while has_entry {
+            let exe_name = wide_to_string(&entry.szExeFile);
+            if names
+                .iter()
+                .any(|target| target.eq_ignore_ascii_case(&exe_name))
+            {
+                targets.push((entry.th32ProcessID, exe_name));
+            }
+            entry.dwSize = std::mem::size_of::<PROCESSENTRY32W>() as u32;
+            has_entry = Process32NextW(snapshot, &mut entry) != 0;
+        }
+        CloseHandle(snapshot);
+    }
+
+    let current_pid = std::process::id();
+    let mut killed = Vec::new();
+    for (pid, exe_name) in targets {
+        if pid == current_pid {
+            continue;
+        }
+        let image_path = query_identity(pid)
+            .map(|identity| identity.image_path)
+            .unwrap_or_default();
+        unsafe {
+            let handle = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE, 0, pid);
+            if handle.is_null() {
+                // 进程可能刚好退出，或无权限（例如受保护进程）：跳过并继续。
+                continue;
+            }
+            let terminated = TerminateProcess(handle, 0);
+            if terminated != 0 {
+                WaitForSingleObject(handle, 3_000);
+            }
+            CloseHandle(handle);
+            if terminated != 0 {
+                killed.push(KilledProcess {
+                    pid,
+                    exe_name,
+                    image_path,
+                });
+            }
+        }
+    }
+
+    Ok(killed)
+}
+
+fn wide_to_string(buffer: &[u16]) -> String {
+    let end = buffer
+        .iter()
+        .position(|value| *value == 0)
+        .unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..end])
 }
 
 fn filetime_to_u64(time: &FILETIME) -> u64 {

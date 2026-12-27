@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.5";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.6";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -1507,7 +1507,7 @@ fn open_default_site(hwnd: HWND) {
     }
 }
 
-/// 退出流程：确认 → 按配置在后台停止 RT 管理的服务 → 移除托盘图标并销毁窗口。
+/// 退出流程：确认 → 在后台结束所有 Nginx / PHP 进程 → 移除托盘图标并销毁窗口。
 fn request_exit(hwnd: HWND) {
     let (busy, stop_services, running, services) = state::with_state(|state| {
         let mut services = Vec::new();
@@ -1547,14 +1547,14 @@ fn request_exit(hwnd: HWND) {
     }
 
     let text = if !running {
-        "当前没有运行中的服务。\n\n确定退出 RT 吗？".to_string()
+        "退出 RT 前将结束系统中所有 nginx.exe 与 php-cgi.exe 进程。\n\n确定退出 RT 吗？".to_string()
     } else if stop_services {
         format!(
-            "退出 RT 前将停止以下 RT 管理的服务：\n\n{services}\n\n外部启动的进程不受影响。\n\n确定退出吗？"
+            "退出 RT 前将结束系统中所有 nginx.exe 与 php-cgi.exe 进程（包括不是 RT 启动的实例）：\n\n{services}\n\n确定退出吗？"
         )
     } else {
         format!(
-            "当前设置为「退出 RT 时不停止服务」：\n\n{services}\n\n退出后这些服务会继续运行，但 RT 不再提供状态监控与管理。\n\n确定退出吗？"
+            "当前设置为「退出 RT 时不结束服务」，将直接退出：\n\n{services}\n\n退出后这些服务会继续运行，但 RT 不再提供状态监控与管理。\n\n确定退出吗？"
         )
     };
 
@@ -1563,22 +1563,19 @@ fn request_exit(hwnd: HWND) {
         return;
     }
 
-    // 确认后立即移除托盘图标，避免图标在等待服务停止期间继续停留。
+    // 确认后立即移除托盘图标，避免图标在等待进程结束时继续停留。
     tray::remove(hwnd);
 
     if running && stop_services {
-        let (nginx, php) =
-            state::with_state(|state| (state.nginx.take(), std::mem::take(&mut state.fastcgi)))
-                .unwrap_or((None, Vec::new()));
-        logs::info("退出 RT：正在停止 RT 管理的服务");
+        logs::info("退出 RT：正在结束所有 Nginx / PHP 进程");
         state::with_state(|state| {
             state.busy = true;
-            state.set_status("正在停止服务并退出…".to_string());
+            state.set_status("正在结束 Nginx / PHP 进程并退出…".to_string());
         });
         unsafe {
             ShowWindow(hwnd, SW_HIDE);
         }
-        tasks::spawn_exit_stop(hwnd, nginx, php);
+        tasks::spawn_exit_stop(hwnd);
         return;
     }
 
