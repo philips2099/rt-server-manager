@@ -71,6 +71,38 @@ impl IniDocument {
         self.lines.push(format!("{key} = {trimmed}"));
     }
 
+    /// 启用扩展：已启用时返回 false；仅有注释行时取消注释；都没有时追加一行。
+    pub fn enable_extension(&mut self, name: &str) -> bool {
+        let wanted = name.to_ascii_lowercase();
+        if self.lines.iter().any(|line| {
+            parse_line(line)
+                .filter(|parsed| parsed.key.eq_ignore_ascii_case("extension"))
+                .map(|parsed| extension_name(&parsed.value) == wanted)
+                .unwrap_or(false)
+        }) {
+            return false;
+        }
+        for line in self.lines.iter_mut() {
+            let trimmed = line.trim_start();
+            if !trimmed.starts_with(';') {
+                continue;
+            }
+            let body = trimmed.trim_start_matches(';').trim_start();
+            let Some(parsed) = parse_line(body) else {
+                continue;
+            };
+            if parsed.key.eq_ignore_ascii_case("extension")
+                && extension_name(&parsed.value) == wanted
+            {
+                let indent: String = line.chars().take_while(|ch| ch.is_whitespace()).collect();
+                *line = format!("{indent}extension={name}");
+                return true;
+            }
+        }
+        self.lines.push(format!("extension={name}"));
+        true
+    }
+
     pub fn render(&self) -> String {
         if self.lines.is_empty() {
             return String::new();
@@ -103,6 +135,17 @@ pub fn save(path: &Path, backup_dir: &Path, document: &IniDocument) -> AppResult
     }
     backup::backup_file(path, backup_dir, BACKUP_TAG)?;
     core_config::write_text_atomic(path, &text)
+}
+
+/// 扩展名归一化：去掉引号、目录前缀与 `.dll` 后缀，便于与清单比较。
+fn extension_name(value: &str) -> String {
+    let value = value.trim().trim_matches('"').trim_matches('\'');
+    let name = value.rsplit(['\\', '/']).next().unwrap_or(value);
+    let lower = name.to_ascii_lowercase();
+    lower
+        .strip_suffix(".dll")
+        .unwrap_or(lower.as_str())
+        .to_string()
 }
 
 fn parse_line(line: &str) -> Option<ParsedLine> {

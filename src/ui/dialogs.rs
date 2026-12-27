@@ -15,19 +15,22 @@ use windows_sys::Win32::Graphics::Gdi::{
     UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Threading::AttachThreadInput;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     EnableWindow, GetFocus, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
     VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    BringWindowToTop, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect,
-    GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IDC_ARROW,
-    IsDialogMessageW, IsWindow, LoadCursorW, MSG, RegisterClassW, SW_SHOW, SendMessageW,
-    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND,
-    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT,
-    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW, DestroyWindow,
+    DispatchMessageW, ES_AUTOHSCROLL, GWL_EXSTYLE, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect,
+    GetForegroundWindow, GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextW,
+    GetWindowThreadProcessId, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IsDialogMessageW,
+    IsHungAppWindow, IsWindow, LoadCursorW, MSG, RegisterClassW, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
+    ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::php::ini;
@@ -932,17 +935,45 @@ fn run_modal(dialog: HWND, owner: HWND, focus: HWND) {
             DispatchMessageW(&message);
         }
     }
+    // 对话框此时已完全销毁，再提升主窗口 z 序，否则会被系统的激活转移覆盖。
+    restore_owner(owner);
 }
 
 /// 模态框关闭后恢复主窗口：重新启用、置到最前并取回前台。
 ///
 /// 仅调用 `SetForegroundWindow` 时，系统可能因前台锁拒绝，主窗口会留在其他应用后面；
 /// 先用 `BringWindowToTop` 提升 z 序，再取回前台。
+/// 关闭模态框后把主窗口恢复到最前，并尽量取回前台。
+///
+/// 仅调用 `SetForegroundWindow` 会被系统前台锁拒绝，窗口可能停在别的应用后面，
+/// 因此先通过「置顶 → 取消置顶」把 z 序提到最前，再借前台线程输入队列取回前台。
 fn restore_owner(owner: HWND) {
+    if owner.is_null() || unsafe { IsWindow(owner) } == 0 {
+        return;
+    }
     unsafe {
         EnableWindow(owner, 1);
-        BringWindowToTop(owner);
-        SetForegroundWindow(owner);
+        let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+        let topmost = GetWindowLongPtrW(owner, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST != 0;
+        SetWindowPos(owner, HWND_TOPMOST, 0, 0, 0, 0, flags);
+        if !topmost {
+            SetWindowPos(owner, HWND_NOTOPMOST, 0, 0, 0, 0, flags);
+        }
+
+        let foreground = GetForegroundWindow();
+        if foreground != owner {
+            let owner_thread = GetWindowThreadProcessId(owner, ptr::null_mut());
+            let foreground_thread = GetWindowThreadProcessId(foreground, ptr::null_mut());
+            let attached = owner_thread != 0
+                && foreground_thread != 0
+                && owner_thread != foreground_thread
+                && IsHungAppWindow(foreground) == 0
+                && AttachThreadInput(foreground_thread, owner_thread, 1) != 0;
+            SetForegroundWindow(owner);
+            if attached {
+                AttachThreadInput(foreground_thread, owner_thread, 0);
+            }
+        }
     }
 }
 
@@ -1289,7 +1320,7 @@ unsafe extern "system" fn dialog_proc(
             let state = unsafe { state_of(hwnd) };
             if !state.is_null() {
                 let owner = unsafe { (*state).owner };
-                restore_owner(owner);
+                unsafe { EnableWindow(owner, 1) };
             }
             0
         }
@@ -1448,7 +1479,7 @@ unsafe extern "system" fn modal_proc(
             let state = unsafe { modal_state_of(hwnd) };
             if !state.is_null() {
                 let owner = unsafe { (*state).owner };
-                restore_owner(owner);
+                unsafe { EnableWindow(owner, 1) };
             }
             0
         }

@@ -1,5 +1,16 @@
 # 更新记录
 
+## v1.2.1 — 2026-12-27
+
+新增
+
+- 登记 PHP 版本时静默初始化 php.ini：目录里没有 `php.ini` 时从官方模板复制，补全扩展目录、时区、内存与上传限制、`cgi.*`、错误日志、上传/会话目录，并默认启用 curl、fileinfo、gd、mbstring、openssl、pdo_mysql、mysqli、sqlite3、pdo_sqlite、sodium、zip；已有 `php.ini` 只补缺失项，修改前自动备份。
+- 初始化时自动创建 `tmp\php\upload`、`tmp\php\session` 与 `logs\php\` 目录，php.ini 的 `upload_tmp_dir`、`session.save_path`、`error_log` 分别指向它们。
+
+修复
+
+- 修复关闭确认对话框（一键停止、一键重启、取消退出 RT）后主窗口跑到其他应用后面的问题：改为对话框完全销毁后再提升 z 序，并借前台线程输入队列取回焦点。
+
 ## v1.2.0 — 2026-12-27
 
 新增

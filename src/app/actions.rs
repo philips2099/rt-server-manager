@@ -39,9 +39,41 @@ fn persist_versions(state: &AppState, versions: &[PhpVersion]) -> Result<(), Str
     .map_err(|error| error.to_string())
 }
 
-/// 登记检测通过的 PHP 目录。
+/// 登记检测通过的 PHP 目录，并静默初始化 php.ini。
 pub fn register_php(state: &mut AppState, detection: &PhpDetection) -> Result<String, String> {
-    let record = manager::build_record(detection, &state.php_versions)?;
+    let mut record = manager::build_record(detection, &state.php_versions)?;
+
+    // 静默初始化 php.ini：失败只记录提示，不影响登记本身。
+    let existing = if record.php_ini.trim().is_empty() {
+        None
+    } else {
+        Some(PathBuf::from(&record.php_ini))
+    };
+    let init_note = match crate::php::bootstrap::initialize(
+        Path::new(&record.root),
+        state.paths.base_dir(),
+        &record.id,
+        &state.paths.backup_dir(),
+        existing.as_deref(),
+    ) {
+        Ok(outcome) => {
+            record.php_ini = outcome.php_ini.display().to_string();
+            let note = if outcome.applied == 0 {
+                "php.ini 已包含所需配置，无需改动".to_string()
+            } else if outcome.created {
+                format!("已创建 php.ini 并初始化 {} 项", outcome.applied)
+            } else {
+                format!("已初始化 {} 项，原 php.ini 已备份", outcome.applied)
+            };
+            logs::info(format!("{}：{note}", record.name));
+            Some(note)
+        }
+        Err(error) => {
+            logs::warn(format!("{} 的 php.ini 初始化失败：{error}", record.name));
+            Some(format!("php.ini 初始化失败：{error}"))
+        }
+    };
+
     let mut versions = state.php_versions.clone();
     versions.push(record.clone());
     persist_versions(state, &versions)?;
@@ -49,12 +81,15 @@ pub fn register_php(state: &mut AppState, detection: &PhpDetection) -> Result<St
     state.php_versions = versions;
     crate::php::model::sort_versions(&mut state.php_versions, None);
     state.selected_php = Some(record.id.clone());
-    let message = format!(
+    let mut message = format!(
         "已登记 {}（{}，{}）",
         record.name,
         record.platform_label(),
         record.listen_address()
     );
+    if let Some(note) = init_note {
+        message.push_str(&format!("；{note}"));
+    }
     state.set_status(message.clone());
     logs::info(format!("登记 PHP 版本：{} → {}", record.name, record.root));
     Ok(message)
