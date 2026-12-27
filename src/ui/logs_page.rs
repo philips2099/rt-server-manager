@@ -25,28 +25,29 @@ pub enum LogsAction {
 }
 
 const BUTTON_DEFS: [(LogsAction, &str, i32); 6] = [
-    (LogsAction::TogglePause, "暂停", 86),
-    (LogsAction::OpenRaw, "打开原始日志", 100),
-    (LogsAction::OpenDir, "打开日志目录", 100),
-    (LogsAction::Clear, "清空显示", 78),
-    (LogsAction::Search, "搜索", 58),
-    (LogsAction::RefreshSources, "刷新来源", 78),
+    (LogsAction::TogglePause, "暂停", 76),
+    (LogsAction::Search, "搜索", 66),
+    (LogsAction::Clear, "清空显示", 84),
+    (LogsAction::OpenRaw, "打开原始日志", 104),
+    (LogsAction::OpenDir, "打开日志目录", 104),
+    (LogsAction::RefreshSources, "刷新来源", 84),
 ];
 
 const LEVEL_DEFS: [(LevelFilter, &str, i32); 4] = [
     (LevelFilter::All, "全部", 50),
-    (LevelFilter::Error, "ERROR", 66),
-    (LevelFilter::Warning, "WARN", 54),
-    (LevelFilter::Info, "INFO", 54),
+    (LevelFilter::Error, "ERROR", 60),
+    (LevelFilter::Warning, "WARN", 52),
+    (LevelFilter::Info, "INFO", 52),
 ];
 
 pub struct LogsButton {
     pub action: LogsAction,
-    pub label: &'static str,
+    pub label: String,
     pub rect: RECT,
     pub enabled: bool,
     pub active: bool,
     pub primary: bool,
+    pub danger: bool,
 }
 
 pub struct LogsView {
@@ -92,10 +93,18 @@ pub fn build(layout: &Layout, dpi: u32, data: &LogsPageData<'_>) -> LogsView {
             x = body.left;
             y += button_height + gap;
         }
-        let label = if action == LogsAction::TogglePause {
-            if data.paused { "继续" } else { "暂停" }
-        } else {
-            label
+        let label = match action {
+            LogsAction::TogglePause => {
+                if data.paused {
+                    "继续".to_string()
+                } else {
+                    "暂停".to_string()
+                }
+            }
+            LogsAction::Search if !data.keyword.is_empty() => {
+                format!("搜索：{}", truncate_keyword(data.keyword))
+            }
+            _ => label.to_string(),
         };
         buttons.push(LogsButton {
             action,
@@ -112,39 +121,44 @@ pub fn build(layout: &Layout, dpi: u32, data: &LogsPageData<'_>) -> LogsView {
             ) || has_source,
             active: false,
             primary: action == LogsAction::TogglePause && !data.paused,
+            danger: action == LogsAction::Clear,
         });
         x += width + gap;
     }
 
-    // 级别过滤按钮固定宽度较窄，尽量与来源按钮同一行。
-    for (level, label, width) in LEVEL_DEFS {
-        let width = scale(width, dpi);
-        if x + width > body.right && x > body.left {
-            x = body.left;
-            y += button_height + gap;
-        }
-        buttons.push(LogsButton {
-            action: LogsAction::Level(level),
-            label,
+    // 信息行：左侧文件信息，右侧级别过滤分段，避免与操作按钮混排。
+    let info_top = y + button_height + scale(12, dpi);
+    let info_height = scale(24, dpi);
+    let level_gap = scale(4, dpi);
+    let mut level_x = body.right;
+    let mut level_buttons = Vec::with_capacity(LEVEL_DEFS.len());
+    for (level, label, width) in LEVEL_DEFS.iter().rev() {
+        let width = scale(*width, dpi);
+        level_x -= width;
+        level_buttons.push(LogsButton {
+            action: LogsAction::Level(*level),
+            label: (*label).to_string(),
             rect: RECT {
-                left: x,
-                top: y,
-                right: x + width,
-                bottom: y + button_height,
+                left: level_x,
+                top: info_top,
+                right: level_x + width,
+                bottom: info_top + info_height,
             },
             enabled: true,
-            active: data.level == level,
+            active: data.level == *level,
             primary: false,
+            danger: false,
         });
-        x += width + gap;
+        level_x -= level_gap;
     }
+    level_buttons.reverse();
+    buttons.extend(level_buttons);
 
-    let info_top = y + button_height + scale(10, dpi);
     let info_rect = RECT {
         left: body.left,
         top: info_top,
-        right: body.right,
-        bottom: info_top + scale(20, dpi),
+        right: level_x - scale(10, dpi),
+        bottom: info_top + info_height,
     };
 
     let content_top = info_rect.bottom + scale(8, dpi);
@@ -419,6 +433,17 @@ fn draw_text_panel(
     }
 }
 
+/// 搜索按钮上的关键字最多显示 8 个字符，避免按钮被拉宽。
+fn truncate_keyword(keyword: &str) -> String {
+    let mut chars = keyword.chars();
+    let head: String = chars.by_ref().take(8).collect();
+    if chars.next().is_some() {
+        format!("{head}…")
+    } else {
+        head
+    }
+}
+
 fn line_color(line: &str, theme: &Theme) -> windows_sys::Win32::Foundation::COLORREF {
     if LevelFilter::Error.matches(line) {
         theme.danger
@@ -440,6 +465,12 @@ fn draw_button(
     let radius = scale(6, dpi);
     let (fill, border, text_color) = if !button.enabled {
         (theme.disabled_bg, theme.card_border, theme.text_muted)
+    } else if button.danger {
+        if hovered {
+            (theme.danger, theme.danger, theme.accent_text)
+        } else {
+            (theme.card_bg, theme.danger, theme.danger)
+        }
     } else if button.active || (button.primary && hovered) {
         (theme.accent, theme.accent, theme.accent_text)
     } else if button.primary {
@@ -454,7 +485,7 @@ fn draw_button(
     controls::stroke_round_rect(hdc, &button.rect, radius, border, 1);
     controls::draw_text(
         hdc,
-        button.label,
+        &button.label,
         button.rect,
         fonts.body(),
         text_color,

@@ -1,4 +1,8 @@
-//! zip 安装：按压缩包结构决定解压目标目录，并拒绝越界路径。
+//! zip 安装：按分类决定目标目录，并拒绝越界路径。
+//!
+//! - Nginx / MySQL：解压到 `tmp\<name>-unpack`，再把自带顶层目录整体改名为 `<cat_dir>\<name>`；
+//! - 其他软件：直接解压到 `<cat_dir>\<name>`；
+//! - 目标目录已存在时先清理，失败时同样清理，避免留下半成品。
 
 use std::fs::File;
 use std::io::{self, Write};
@@ -6,11 +10,106 @@ use std::path::{Component, Path, PathBuf};
 
 use zip::ZipArchive;
 
-/// 解压压缩包到分类目录，返回实际安装目录。
-///
-/// - 压缩包只有一个顶层目录（Nginx / MySQL）：直接解压到 `cat_dir`，保留原目录名；
-/// - 压缩包内是散落的文件（PHP）：解压到 `cat_dir/item_name`。
+/// 解压压缩包，返回安装目录 `<cat_dir>/<name>`。
 pub fn extract(zip_path: &Path, cat_dir: &Path, item_name: &str) -> Result<PathBuf, String> {
+    let target = cat_dir.join(item_name);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .map_err(|error| format!("无法清理旧目录 {}：{error}", target.display()))?;
+    }
+    std::fs::create_dir_all(cat_dir)
+        .map_err(|error| format!("无法创建目录 {}：{error}", cat_dir.display()))?;
+
+    let result = match cat_dir.file_name().and_then(|name| name.to_str()) {
+        Some(dir) if crate::soft::reshapes_layout(dir) => {
+            extract_reshaped(zip_path, cat_dir, &target)
+        }
+        _ => extract_flat(zip_path, &target),
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&target);
+    }
+    result.map(|_| target)
+}
+
+/// 直接解压到目标目录（PHP、Redis、MongoDB 等）。
+fn extract_flat(zip_path: &Path, target: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(target)
+        .map_err(|error| format!("无法创建目录 {}：{error}", target.display()))?;
+    unzip_into(zip_path, target)
+}
+
+/// Nginx / MySQL：先解压到临时目录，再把自带目录改名为条目名。
+fn extract_reshaped(zip_path: &Path, cat_dir: &Path, target: &Path) -> Result<(), String> {
+    let temp = cat_dir
+        .parent()
+        .unwrap_or(cat_dir)
+        .join("tmp")
+        .join(format!(
+            "{}-unpack",
+            target
+                .file_name()
+                .map(|name| name.to_string_lossy().to_string())
+                .unwrap_or_default()
+        ));
+    let _ = std::fs::remove_dir_all(&temp);
+    std::fs::create_dir_all(&temp)
+        .map_err(|error| format!("无法创建临时目录 {}：{error}", temp.display()))?;
+
+    let result = unzip_into(zip_path, &temp).and_then(|()| rename_extracted(&temp, target));
+    let _ = std::fs::remove_dir_all(&temp);
+    result
+}
+
+/// 临时目录里的唯一顶层目录改名为目标目录；平铺文件则整个临时目录改名。
+fn rename_extracted(temp: &Path, target: &Path) -> Result<(), String> {
+    let mut dirs = Vec::new();
+    let mut files = 0usize;
+    for entry in std::fs::read_dir(temp)
+        .map_err(|error| format!("无法读取临时目录：{error}"))?
+        .flatten()
+    {
+        if entry.path().is_dir() {
+            dirs.push(entry.path());
+        } else {
+            files += 1;
+        }
+    }
+
+    let source = if files == 0 && dirs.len() == 1 {
+        dirs.remove(0)
+    } else {
+        temp.to_path_buf()
+    };
+    match std::fs::rename(&source, target) {
+        Ok(()) => Ok(()),
+        Err(_) => move_dir(&source, target),
+    }
+}
+
+/// 跨卷时 rename 会失败，退化为逐个复制后删除源目录。
+fn move_dir(source: &Path, target: &Path) -> Result<(), String> {
+    std::fs::create_dir_all(target)
+        .map_err(|error| format!("无法创建目录 {}：{error}", target.display()))?;
+    for entry in std::fs::read_dir(source)
+        .map_err(|error| format!("无法读取目录 {}：{error}", source.display()))?
+        .flatten()
+    {
+        let path = entry.path();
+        let dest = target.join(entry.file_name());
+        if path.is_dir() {
+            move_dir(&path, &dest)?;
+        } else {
+            std::fs::copy(&path, &dest)
+                .map_err(|error| format!("无法复制 {}：{error}", dest.display()))?;
+        }
+    }
+    let _ = std::fs::remove_dir_all(source);
+    Ok(())
+}
+
+/// 逐条目解压到指定根目录。
+fn unzip_into(zip_path: &Path, root: &Path) -> Result<(), String> {
     let file = File::open(zip_path)
         .map_err(|error| format!("无法打开压缩包 {}：{error}", zip_path.display()))?;
     let mut archive = ZipArchive::new(file)
@@ -19,22 +118,13 @@ pub fn extract(zip_path: &Path, cat_dir: &Path, item_name: &str) -> Result<PathB
         return Err(format!("压缩包内容为空：{}", zip_path.display()));
     }
 
-    let (nested, top_name) = inspect_layout(&mut archive)?;
-    let target_root = if nested {
-        cat_dir.to_path_buf()
-    } else {
-        cat_dir.join(item_name)
-    };
-    std::fs::create_dir_all(&target_root)
-        .map_err(|error| format!("无法创建目录 {}：{error}", target_root.display()))?;
-
     for index in 0..archive.len() {
         let mut entry = archive
             .by_index(index)
             .map_err(|error| format!("读取压缩包条目失败：{error}"))?;
         let relative = safe_path(&entry)?;
-        let dest = target_root.join(&relative);
-        if !dest.starts_with(&target_root) {
+        let dest = root.join(&relative);
+        if !dest.starts_with(root) {
             return Err(format!("压缩包包含越界路径：{}", relative.display()));
         }
         if entry.is_dir() {
@@ -54,38 +144,7 @@ pub fn extract(zip_path: &Path, cat_dir: &Path, item_name: &str) -> Result<PathB
             .flush()
             .map_err(|error| format!("写入 {} 失败：{error}", dest.display()))?;
     }
-
-    let installed = match top_name {
-        Some(name) if nested => cat_dir.join(name),
-        _ => target_root,
-    };
-    Ok(installed)
-}
-
-/// 判断压缩包是否只有唯一顶层目录；返回（是否唯一顶层目录，该目录名）。
-fn inspect_layout(archive: &mut ZipArchive<File>) -> Result<(bool, Option<String>), String> {
-    let mut top: Option<String> = None;
-    for index in 0..archive.len() {
-        let entry = archive
-            .by_index(index)
-            .map_err(|error| format!("读取压缩包条目失败：{error}"))?;
-        let path = safe_path(&entry)?;
-        let mut components = path.components();
-        let Some(Component::Normal(first)) = components.next() else {
-            return Err(format!("压缩包包含非法条目：{}", path.display()));
-        };
-        let first = first.to_string_lossy().to_string();
-        // 顶层出现散落文件时按「无统一目录」处理。
-        if components.next().is_none() && !entry.is_dir() {
-            return Ok((false, None));
-        }
-        match &top {
-            None => top = Some(first),
-            Some(existing) if existing.eq_ignore_ascii_case(&first) => {}
-            Some(_) => return Ok((false, None)),
-        }
-    }
-    Ok((top.is_some(), top))
+    Ok(())
 }
 
 /// 条目路径必须为相对路径且不含 `..`，避免解压越界。
@@ -127,8 +186,8 @@ mod tests {
     }
 
     #[test]
-    fn zip_with_single_top_directory_keeps_its_name() {
-        let dir = temp_dir("nested");
+    fn nginx_package_renames_top_directory_to_item_name() {
+        let dir = temp_dir("nginx");
         let zip_path = dir.join("nginx.zip");
         build_zip(
             &zip_path,
@@ -136,14 +195,31 @@ mod tests {
         );
 
         let installed = extract(&zip_path, &dir.join("nginx"), "nginx1.30.9").expect("extract");
-        assert_eq!(installed, dir.join("nginx").join("nginx-1.30.9"));
+        assert_eq!(installed, dir.join("nginx").join("nginx1.30.9"));
         assert!(installed.join("nginx.exe").is_file());
+        assert!(!dir.join("nginx").join("nginx-1.30.9").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn flat_zip_is_extracted_into_item_directory() {
-        let dir = temp_dir("flat");
+    fn nginx_package_without_top_directory_is_placed_directly() {
+        let dir = temp_dir("nginx-flat");
+        let zip_path = dir.join("nginx.zip");
+        build_zip(
+            &zip_path,
+            &[("nginx.exe", "binary"), ("conf/nginx.conf", "conf")],
+        );
+
+        let installed = extract(&zip_path, &dir.join("nginx"), "nginx1.30.9").expect("extract");
+        assert_eq!(installed, dir.join("nginx").join("nginx1.30.9"));
+        assert!(installed.join("nginx.exe").is_file());
+        assert!(installed.join("conf").join("nginx.conf").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn php_package_is_extracted_into_item_directory() {
+        let dir = temp_dir("php");
         let zip_path = dir.join("php.zip");
         build_zip(&zip_path, &[("php.exe", "binary"), ("php.ini", "config")]);
 
@@ -154,12 +230,28 @@ mod tests {
     }
 
     #[test]
-    fn unsafe_entry_is_rejected() {
+    fn existing_target_is_cleaned_before_extract() {
+        let dir = temp_dir("clean");
+        let zip_path = dir.join("php.zip");
+        build_zip(&zip_path, &[("php.exe", "binary")]);
+        let target = dir.join("php").join("php8.4");
+        std::fs::create_dir_all(&target).expect("create target");
+        std::fs::write(target.join("stale.exe"), "old").expect("write stale");
+
+        let installed = extract(&zip_path, &dir.join("php"), "php8.4").expect("extract");
+        assert!(!installed.join("stale.exe").exists());
+        assert!(installed.join("php.exe").is_file());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unsafe_entry_is_rejected_and_target_removed() {
         let dir = temp_dir("unsafe");
         let zip_path = dir.join("bad.zip");
         build_zip(&zip_path, &[("../escape.exe", "binary")]);
 
         assert!(extract(&zip_path, &dir.join("php"), "php8.4").is_err());
+        assert!(!dir.join("php").join("php8.4").exists());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

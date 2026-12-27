@@ -101,58 +101,21 @@ impl SoftSnapshot<'_> {
     }
 }
 
-/// 名称归一化：忽略大小写与 `.` `-` `_` 空格，便于 `nginx1.30.9` 与 `nginx-1.30.9` 互相匹配。
-pub fn normalize(name: &str) -> String {
-    name.chars()
-        .filter(|ch| !matches!(ch, '.' | '-' | '_' | ' ' | '\t'))
-        .flat_map(|ch| ch.to_lowercase())
-        .collect()
+/// Nginx / MySQL 的压缩包会把自带的顶层目录改名为条目名；
+/// 其余软件统一解压到 `<cat_dir>/<name>`。
+pub fn reshapes_layout(cat_dir: &str) -> bool {
+    cat_dir.eq_ignore_ascii_case("nginx") || cat_dir.eq_ignore_ascii_case("mysql")
 }
 
-/// 目录名后缀允许出现的平台标记，用于兼容 `mysql-8.0.33-winx64` 这类官方目录名。
-const PLATFORM_SUFFIXES: [&str; 5] = ["win", "nts", "ts", "vc", "vs"];
-
-/// 目录名是否属于该条目：归一化后完全相同，或仅多出平台后缀。
-///
-/// 版本号继续延伸的目录（如已安装 `php8.6.1nts`）不算作 `php8.6`，
-/// 避免把不同小版本误认为同一个安装。
-fn name_matches(item_name: &str, dir_name: &str) -> bool {
-    let wanted = normalize(item_name);
-    if wanted.is_empty() {
-        return false;
-    }
-    let actual = normalize(dir_name);
-    if actual == wanted {
-        return true;
-    }
-    let Some(rest) = actual.strip_prefix(&wanted) else {
-        return false;
-    };
-    PLATFORM_SUFFIXES
-        .iter()
-        .any(|marker| rest.starts_with(marker))
+/// 条目的安装目录：`<根目录>/<cat_dir>/<name>`。
+pub fn install_dir(base: &Path, category: &SoftCategory, item: &SoftItem) -> PathBuf {
+    base.join(&category.cat_dir).join(&item.name)
 }
 
-/// 检测某个条目在本地的安装目录：先看 `cat_dir/name`，再扫描分类目录下名称匹配的子目录。
+/// 检测某个条目是否已安装：只看 `<cat_dir>/<name>` 目录是否存在（完全匹配）。
 pub fn detect_installed(base: &Path, category: &SoftCategory, item: &SoftItem) -> Option<PathBuf> {
-    let root = base.join(&category.cat_dir);
-    let exact = root.join(&item.name);
-    if exact.is_dir() {
-        return Some(exact);
-    }
-
-    let mut candidates: Vec<PathBuf> = std::fs::read_dir(&root)
-        .ok()?
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect();
-    candidates.sort();
-    candidates.into_iter().find(|path| {
-        path.file_name()
-            .map(|name| name_matches(&item.name, &name.to_string_lossy()))
-            .unwrap_or(false)
-    })
+    let dir = install_dir(base, category, item);
+    dir.is_dir().then_some(dir)
 }
 
 /// 扫描全部条目，返回 `key → 安装目录`。
@@ -185,25 +148,36 @@ mod tests {
     use super::*;
 
     #[test]
-    fn normalize_ignores_separators_and_case() {
-        assert_eq!(normalize("nginx-1.30.9"), "nginx1309");
-        assert_eq!(normalize("Nginx_1.30.9"), "nginx1309");
-        assert_eq!(normalize("php 8.4"), "php84");
+    fn installed_requires_exact_directory_name() {
+        let base = std::env::temp_dir().join(format!("rtsm-soft-detect-{}", std::process::id()));
+        let category = SoftCategory {
+            cat_name: "PHP".to_string(),
+            cat_dir: "php".to_string(),
+            items: Vec::new(),
+        };
+        let item = SoftItem {
+            name: "php8.4".to_string(),
+            desc: String::new(),
+            url: String::new(),
+        };
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(base.join("php").join("php8.6.1nts")).expect("create dir");
+        assert!(detect_installed(&base, &category, &item).is_none());
+
+        std::fs::create_dir_all(base.join("php").join("php8.4")).expect("create dir");
+        assert_eq!(
+            detect_installed(&base, &category, &item),
+            Some(base.join("php").join("php8.4"))
+        );
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]
-    fn directory_names_match_catalog_names() {
-        assert!(name_matches("nginx1.30.9", "nginx-1.30.9"));
-        assert!(name_matches("mysql8.0.33", "mysql-8.0.33-winx64"));
-        assert!(name_matches("mysql9.7.4", "mysql9.7.4"));
-        assert!(name_matches("php8.4", "php8.4"));
-        assert!(name_matches("php8.4", "php-8.4-nts-Win32-vs17-x64"));
-        // 小版本继续延伸的目录不算同一条目。
-        assert!(!name_matches("php8.6", "php8.6.1nts"));
-        assert!(!name_matches("php8.4", "php-8.4.13-nts-Win32-vs17-x64"));
-        assert!(!name_matches("php8.4", "php8.3"));
-        assert!(!name_matches("nginx1.30.9", "php-8.4"));
-        assert!(!name_matches("", "php8.4"));
+    fn nginx_and_mysql_reshape_layout() {
+        assert!(reshapes_layout("nginx"));
+        assert!(reshapes_layout("MySQL"));
+        assert!(!reshapes_layout("php"));
+        assert!(!reshapes_layout("tools"));
     }
 
     #[test]

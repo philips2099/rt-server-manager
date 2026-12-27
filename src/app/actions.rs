@@ -369,17 +369,42 @@ pub fn remove_nginx(state: &mut AppState, id: &str) -> Result<String, String> {
             .map(|version| version.id.clone());
     }
 
-    if state.config.default_nginx_version_id.as_deref() == Some(id) {
-        let mut config = state.config.clone();
-        config.default_nginx_version_id = None;
-        core_config::save_json_if_changed(
-            &state.paths.app_config_file(),
-            &config,
-            &state.paths.backup_dir(),
-            APP_BACKUP_TAG,
-        )
-        .map_err(|error| error.to_string())?;
-        state.config = config;
+    // 默认版本被移除后，自动把列表中的第一个设为默认，避免默认版本悬空。
+    let default_invalid = state
+        .config
+        .default_nginx_version_id
+        .as_deref()
+        .map(|current| current == id || state.nginx_by_id(current).is_none())
+        .unwrap_or(true);
+    if default_invalid {
+        let next = state
+            .nginx_versions
+            .first()
+            .map(|version| version.id.clone());
+        if state.config.default_nginx_version_id != next {
+            let mut config = state.config.clone();
+            config.default_nginx_version_id = next.clone();
+            core_config::save_json_if_changed(
+                &state.paths.app_config_file(),
+                &config,
+                &state.paths.backup_dir(),
+                APP_BACKUP_TAG,
+            )
+            .map_err(|error| error.to_string())?;
+            state.config = config;
+            crate::nginx::model::sort_versions(
+                &mut state.nginx_versions,
+                state.config.default_nginx_version_id.as_deref(),
+            );
+            let message = match &next {
+                Some(default_id) => state
+                    .nginx_by_id(default_id)
+                    .map(|version| format!("已将 {} 设为默认 Nginx 版本", version.name))
+                    .unwrap_or_else(|| "默认 Nginx 版本已清空".to_string()),
+                None => "默认 Nginx 版本已清空".to_string(),
+            };
+            logs::info(message);
+        }
     }
 
     let message = format!("已移除登记 {}（磁盘文件未删除）", removed.name);
@@ -669,9 +694,8 @@ pub fn save_sites_after_env(state: &mut AppState, sites: Vec<Site>) {
         });
 
     if changed {
-        match persist_sites(state, &sites) {
-            Ok(()) => logs::info(format!("已更新站点登记：{} 个", sites.len())),
-            Err(error) => logs::warn(format!("保存站点登记失败：{error}")),
+        if let Err(error) = persist_sites(state, &sites) {
+            logs::warn(format!("保存站点登记失败：{error}"));
         }
     }
     state.sites = sites;

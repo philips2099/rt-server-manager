@@ -61,6 +61,8 @@ pub struct AppState {
     pub env: Option<EnvProgress>,
     /// 是否有后台任务正在执行（启动 / 停止服务、配置测试等）。
     pub busy: bool,
+    /// 主窗口是否置顶（仅运行期状态，不写入配置）。
+    pub topmost: bool,
 }
 
 impl AppState {
@@ -91,6 +93,7 @@ impl AppState {
             toast: None,
             env: None,
             busy: false,
+            topmost: false,
         }
     }
 

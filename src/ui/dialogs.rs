@@ -4,29 +4,30 @@
 
 use std::path::Path;
 use std::ptr;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
-    BeginPaint, COLOR_WINDOW, DEFAULT_GUI_FONT, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT,
-    DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DrawTextW, EndPaint, GetDC,
-    GetStockObject, HBRUSH, HDC, HFONT, HGDIOBJ, InvalidateRect, PAINTSTRUCT, ReleaseDC,
-    SelectObject, UpdateWindow,
+    BeginPaint, CreateSolidBrush, DT_CALCRECT, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX,
+    DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteObject, DrawTextW, EndPaint, GetDC, HDC, HFONT,
+    HGDIOBJ, InvalidateRect, PAINTSTRUCT, ReleaseDC, SelectObject, SetBkColor, SetTextColor,
+    UpdateWindow,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::GetDpiForWindow;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    EnableWindow, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE, VK_RETURN,
+    EnableWindow, GetFocus, SetFocus, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent, VK_ESCAPE,
+    VK_RETURN,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, BS_DEFPUSHBUTTON, BS_PUSHBUTTON, CS_HREDRAW, CS_VREDRAW, CreateWindowExW,
-    DefWindowProcW, DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GWLP_USERDATA, GetClientRect,
-    GetMessageW, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IDC_ARROW, IsWindow,
-    LoadCursorW, MSG, RegisterClassW, SW_SHOW, SendMessageW, SetForegroundWindow,
-    SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY,
-    WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WNDCLASSW,
-    WS_BORDER, WS_CAPTION, WS_CHILD, WS_EX_TOOLWINDOW, WS_POPUP, WS_SYSMENU, WS_TABSTOP,
-    WS_VISIBLE,
+    BringWindowToTop, CS_HREDRAW, CS_VREDRAW, CallWindowProcW, CreateWindowExW, DefWindowProcW,
+    DestroyWindow, DispatchMessageW, ES_AUTOHSCROLL, GWLP_USERDATA, GWLP_WNDPROC, GetClientRect,
+    GetMessageW, GetParent, GetWindowLongPtrW, GetWindowRect, GetWindowTextW, IDC_ARROW,
+    IsDialogMessageW, IsWindow, LoadCursorW, MSG, RegisterClassW, SW_SHOW, SendMessageW,
+    SetForegroundWindow, SetWindowLongPtrW, ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND,
+    WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT,
+    WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::php::ini;
@@ -35,10 +36,8 @@ use crate::ui::theme::{self, Theme};
 use crate::ui::{FontSet, controls, scale};
 
 const DIALOG_CLASS: &str = "RTDialogWindowClass";
-const ID_OK: i32 = 1;
-const ID_CANCEL: i32 = 2;
-const EDIT_ID_BASE: i32 = 100;
-const COMBO_ID: i32 = 120;
+const WM_CTLCOLOREDIT: u32 = 0x0133;
+const WM_CTLCOLORLISTBOX: u32 = 0x0134;
 
 // 组合框（下拉列表）消息与样式。
 const CBS_DROPDOWNLIST: u32 = 0x0003;
@@ -47,17 +46,75 @@ const CB_ADDSTRING: u32 = 0x0143;
 const CB_SETITEMDATA: u32 = 0x0151;
 const CB_SETCURSEL: u32 = 0x014E;
 const CB_GETCURSEL: u32 = 0x0147;
-const CB_GETITEMDATA: u32 = 0x0150;
 
 static CLASS_READY: AtomicBool = AtomicBool::new(false);
 
+/// 每个编辑框的原始窗口过程，供回车 / Esc 转发后调用。
+static EDIT_PROCS: Mutex<Vec<(isize, isize)>> = Mutex::new(Vec::new());
+
+/// 表单对话框的一行：标签 + 输入框 / 下拉列表。
+pub struct FormRow<'a> {
+    pub label: &'a str,
+    pub kind: FormRowKind<'a>,
+}
+
+pub enum FormRowKind<'a> {
+    /// 单行文本。
+    Text { value: &'a str },
+    /// 只读下拉列表，值为显示文本本身。
+    Domain {
+        value: &'a str,
+        options: &'a [String],
+    },
+    /// PHP 版本下拉列表，值为 PHP 版本 id，`None` 表示纯静态。
+    Php {
+        options: &'a [(String, Option<String>)],
+        selected: Option<&'a str>,
+    },
+}
+
+enum Slot {
+    Edit(usize),
+    Combo(usize),
+}
+
 struct DialogState {
     owner: HWND,
+    dpi: u32,
+    fonts: FontSet,
+    /// 输入框背景画刷，随对话框一起释放。
+    field_brush: isize,
+    title: String,
+    subtitle: Option<String>,
+    labels: Vec<(String, RECT)>,
+    fields: Vec<RECT>,
+    slots: Vec<Slot>,
     edits: Vec<isize>,
-    combo: isize,
-    combo_values: Vec<Option<String>>,
+    /// 每个下拉列表：控件句柄 + 选项对应的返回值。
+    combos: Vec<(isize, Vec<Option<String>>)>,
+    php_combo: Option<usize>,
+    buttons: [RECT; 2],
+    hover: Option<usize>,
+    tracking: bool,
     result: Option<Vec<String>>,
-    combo_result: Option<Option<String>>,
+    php_result: Option<Option<String>>,
+}
+
+impl Drop for DialogState {
+    fn drop(&mut self) {
+        self.fonts.release();
+        if self.field_brush != 0 {
+            unsafe {
+                DeleteObject(self.field_brush as HGDIOBJ);
+            }
+        }
+    }
+}
+
+/// 表单结果：文本 / 域名值按行顺序返回，另带 PHP 版本选择。
+pub struct FormResult {
+    pub values: Vec<String>,
+    pub php: Option<Option<String>>,
 }
 
 pub fn confirm(owner: HWND, title: &str, text: &str) -> bool {
@@ -178,7 +235,7 @@ fn create_modal(
             WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             title_wide.as_ptr(),
-            WS_POPUP,
+            WS_POPUP | WS_CLIPCHILDREN,
             x.max(0),
             y.max(0),
             width,
@@ -429,228 +486,73 @@ fn client_size(hwnd: HWND) -> (i32, i32) {
 }
 
 /// 单行文本输入框，取消时返回 `None`。
+/// 单行文本输入框，取消时返回 `None`。
 pub fn prompt(owner: HWND, title: &str, label: &str, initial: &str) -> Option<String> {
-    let dpi = dpi_of(owner);
-    let client_width = 460;
-    let (dialog, state_ptr) = create_dialog(owner, title, client_width, 176)?;
-
-    let padding = scale(16, dpi);
-    let content_width = scale(client_width, dpi) - padding * 2;
-    add_control(
-        dialog,
-        "STATIC",
+    let rows = [FormRow {
         label,
-        WS_CHILD | WS_VISIBLE,
-        padding,
-        scale(16, dpi),
-        content_width,
-        scale(20, dpi),
-        0,
-    );
-    let edit = add_control(
-        dialog,
-        "EDIT",
-        initial,
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-        padding,
-        scale(44, dpi),
-        content_width,
-        scale(28, dpi),
-        EDIT_ID_BASE,
-    );
-
-    let button_width = scale(88, dpi);
-    let button_height = scale(30, dpi);
-    let button_top = scale(96, dpi);
-    let cancel_left = scale(client_width, dpi) - padding - button_width;
-    let ok_left = cancel_left - button_width - scale(8, dpi);
-    add_control(
-        dialog,
-        "BUTTON",
-        "确定",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-        ok_left,
-        button_top,
-        button_width,
-        button_height,
-        ID_OK,
-    );
-    add_control(
-        dialog,
-        "BUTTON",
-        "取消",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-        cancel_left,
-        button_top,
-        button_width,
-        button_height,
-        ID_CANCEL,
-    );
-
-    unsafe {
-        if !edit.is_null() {
-            (*state_ptr).edits.push(edit as isize);
-        }
-    }
-
-    run_modal(dialog, owner, edit);
-    let state = unsafe { Box::from_raw(state_ptr) };
-    state.result.and_then(|values| values.into_iter().next())
+        kind: FormRowKind::Text { value: initial },
+    }];
+    run_form(owner, title, None, &rows, 460)?
+        .values
+        .into_iter()
+        .next()
 }
 
-/// 网站表单：文本字段 + PHP 版本下拉列表。
+/// 网站表单参数。
+pub struct SiteForm<'a> {
+    pub name_label: &'a str,
+    pub name: &'a str,
+    pub domain_label: &'a str,
+    pub domain: &'a str,
+    pub domain_options: &'a [String],
+    pub root_label: &'a str,
+    pub root: &'a str,
+    pub port_label: &'a str,
+    pub port: &'a str,
+    pub php_label: &'a str,
+    pub php_options: &'a [(String, Option<String>)],
+    pub php_selected: Option<&'a str>,
+}
+
+/// 网站表单：名称、域名下拉、根目录、端口与 PHP 版本下拉。
 ///
-/// `php_options` 为（显示文本，PHP 版本 id）列表，id 为 `None` 表示纯静态；
-/// 返回文本字段值与选中的 PHP 版本 id。
+/// `domain_options` 由调用方过滤掉已被其他网站使用的域名，避免重复选择。
 pub fn edit_site_form(
     owner: HWND,
     title: &str,
-    fields: &[(&str, &str)],
-    php_label: &str,
-    php_options: &[(String, Option<String>)],
-    php_selected: Option<&str>,
+    form: &SiteForm<'_>,
 ) -> Option<(Vec<String>, Option<String>)> {
-    if fields.is_empty() || php_options.is_empty() {
-        return None;
-    }
-    let dpi = dpi_of(owner);
-    let client_width = 660;
-    let row_height = 34;
-    // 下拉展开的高度单独预留，避免列表盖住确定 / 取消按钮。
-    let combo_height = 24 + php_options.len().min(8) as i32 * 24 + 8;
-    let client_height = 16 + fields.len() as i32 * row_height + combo_height + 12 + 30 + 16;
-    let (dialog, state_ptr) = create_dialog(owner, title, client_width, client_height)?;
-
-    let padding = scale(16, dpi);
-    let label_width = scale(190, dpi);
-    let edit_left = padding + label_width + scale(8, dpi);
-    let edit_width = scale(client_width, dpi) - edit_left - padding;
-    let line_height = scale(24, dpi);
-
-    for (index, (label, value)) in fields.iter().enumerate() {
-        let top = scale(16 + index as i32 * row_height, dpi);
-        add_control(
-            dialog,
-            "STATIC",
-            label,
-            WS_CHILD | WS_VISIBLE,
-            padding,
-            top + scale(4, dpi),
-            label_width,
-            scale(20, dpi),
-            0,
-        );
-        let edit = add_control(
-            dialog,
-            "EDIT",
-            value,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-            edit_left,
-            top,
-            edit_width,
-            line_height,
-            EDIT_ID_BASE + index as i32,
-        );
-        unsafe {
-            if !edit.is_null() {
-                (*state_ptr).edits.push(edit as isize);
-            }
-        }
-    }
-
-    let top = scale(16 + fields.len() as i32 * row_height, dpi);
-    add_control(
-        dialog,
-        "STATIC",
-        php_label,
-        WS_CHILD | WS_VISIBLE,
-        padding,
-        top + scale(4, dpi),
-        label_width,
-        scale(20, dpi),
-        0,
-    );
-    // 组合框高度包含下拉列表展开区域，折叠时只显示当前选项。
-    let combo = add_control(
-        dialog,
-        "COMBOBOX",
-        "",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
-        edit_left,
-        top,
-        edit_width,
-        scale(combo_height, dpi),
-        COMBO_ID,
-    );
-
-    let mut selected_index = 0;
-    unsafe {
-        (*state_ptr).combo = combo as isize;
-        (*state_ptr).combo_values = php_options
-            .iter()
-            .map(|(_, id)| id.clone())
-            .collect::<Vec<_>>();
-        for (index, (label, _)) in php_options.iter().enumerate() {
-            let label = wide(label);
-            let item = SendMessageW(combo, CB_ADDSTRING, 0, label.as_ptr() as isize);
-            if item >= 0 {
-                SendMessageW(combo, CB_SETITEMDATA, item as usize, index as isize);
-            }
-        }
-        if let Some(current) = php_selected {
-            if let Some(found) = php_options
-                .iter()
-                .position(|(_, id)| id.as_deref() == Some(current))
-            {
-                selected_index = found;
-            }
-        }
-        SendMessageW(combo, CB_SETCURSEL, selected_index, 0);
-    }
-
-    let button_width = scale(88, dpi);
-    let button_height = scale(30, dpi);
-    let button_top = scale(
-        16 + fields.len() as i32 * row_height + combo_height + 12,
-        dpi,
-    );
-    let cancel_left = scale(client_width, dpi) - padding - button_width;
-    let ok_left = cancel_left - button_width - scale(8, dpi);
-    add_control(
-        dialog,
-        "BUTTON",
-        "确定",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-        ok_left,
-        button_top,
-        button_width,
-        button_height,
-        ID_OK,
-    );
-    add_control(
-        dialog,
-        "BUTTON",
-        "取消",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-        cancel_left,
-        button_top,
-        button_width,
-        button_height,
-        ID_CANCEL,
-    );
-
-    let mut focus: HWND = ptr::null_mut();
-    unsafe {
-        if let Some(&first) = (*state_ptr).edits.first() {
-            focus = first as HWND;
-        }
-    }
-
-    run_modal(dialog, owner, focus);
-    let state = unsafe { Box::from_raw(state_ptr) };
-    let values = state.result?;
-    let php = state.combo_result.unwrap_or(None);
-    Some((values, php))
+    let rows = [
+        FormRow {
+            label: form.name_label,
+            kind: FormRowKind::Text { value: form.name },
+        },
+        FormRow {
+            label: form.domain_label,
+            kind: FormRowKind::Domain {
+                value: form.domain,
+                options: form.domain_options,
+            },
+        },
+        FormRow {
+            label: form.root_label,
+            kind: FormRowKind::Text { value: form.root },
+        },
+        FormRow {
+            label: form.port_label,
+            kind: FormRowKind::Text { value: form.port },
+        },
+        FormRow {
+            label: form.php_label,
+            kind: FormRowKind::Php {
+                options: form.php_options,
+                selected: form.php_selected,
+            },
+        },
+    ];
+    let subtitle = "域名需先在 hosts 中指向 127.0.0.1，才能用域名访问本机站点";
+    let result = run_form(owner, title, Some(subtitle), &rows, 660)?;
+    Some((result.values, result.php.unwrap_or(None)))
 }
 
 /// php.ini 常用配置编辑。返回发生变化的 (键, 新值)；取消时返回 `None`。
@@ -663,93 +565,18 @@ pub fn edit_ini(owner: HWND, path: &Path) -> Option<Vec<(String, String)>> {
         }
     };
     let entries = document.editable_values();
-
-    let dpi = dpi_of(owner);
-    let client_width = 700;
-    let row_height = 32;
-    let rows = entries.len() as i32;
-    let client_height = 16 + rows * row_height + 12 + 30 + 16;
-    let (dialog, state_ptr) =
-        create_dialog(owner, "php.ini 常用配置", client_width, client_height)?;
-
-    let padding = scale(16, dpi);
-    let label_width = scale(200, dpi);
-    let edit_left = padding + label_width + scale(8, dpi);
-    let edit_width = scale(client_width, dpi) - edit_left - padding;
-    let line_height = scale(22, dpi);
-
-    for (index, (_, label, value)) in entries.iter().enumerate() {
-        let top = scale(16 + index as i32 * row_height, dpi);
-        add_control(
-            dialog,
-            "STATIC",
+    let rows: Vec<FormRow<'_>> = entries
+        .iter()
+        .map(|(_, label, value)| FormRow {
             label,
-            WS_CHILD | WS_VISIBLE,
-            padding,
-            top + scale(3, dpi),
-            label_width,
-            scale(20, dpi),
-            0,
-        );
-        let edit = add_control(
-            dialog,
-            "EDIT",
-            value,
-            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_BORDER | ES_AUTOHSCROLL as u32,
-            edit_left,
-            top,
-            edit_width,
-            line_height,
-            EDIT_ID_BASE + index as i32,
-        );
-        unsafe {
-            if !edit.is_null() {
-                (*state_ptr).edits.push(edit as isize);
-            }
-        }
-    }
-
-    let button_width = scale(88, dpi);
-    let button_height = scale(30, dpi);
-    let button_top = scale(16 + rows * row_height + 12, dpi);
-    let cancel_left = scale(client_width, dpi) - padding - button_width;
-    let ok_left = cancel_left - button_width - scale(8, dpi);
-    add_control(
-        dialog,
-        "BUTTON",
-        "确定",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_DEFPUSHBUTTON as u32,
-        ok_left,
-        button_top,
-        button_width,
-        button_height,
-        ID_OK,
-    );
-    add_control(
-        dialog,
-        "BUTTON",
-        "取消",
-        WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
-        cancel_left,
-        button_top,
-        button_width,
-        button_height,
-        ID_CANCEL,
-    );
-
-    let mut focus: HWND = ptr::null_mut();
-    unsafe {
-        if let Some(&first) = (*state_ptr).edits.first() {
-            focus = first as HWND;
-        }
-    }
-
-    run_modal(dialog, owner, focus);
-    let state = unsafe { Box::from_raw(state_ptr) };
-    let values = state.result?;
+            kind: FormRowKind::Text { value },
+        })
+        .collect();
+    let subtitle = "只修改下列常用项，其余内容保持原样";
+    let result = run_form(owner, "php.ini 常用配置", Some(subtitle), &rows, 720)?;
 
     let mut changed = Vec::new();
-    for (index, value) in values.into_iter().enumerate() {
+    for (index, value) in result.values.into_iter().enumerate() {
         if let Some((key, _, current)) = entries.get(index) {
             if value.trim() != current.trim() {
                 changed.push((key.to_string(), value));
@@ -759,32 +586,151 @@ pub fn edit_ini(owner: HWND, path: &Path) -> Option<Vec<(String, String)>> {
     Some(changed)
 }
 
+/// 主题化表单对话框：自绘卡片、标签、输入框底与按钮，输入仍使用原生 EDIT / COMBOBOX。
+fn run_form(
+    owner: HWND,
+    title: &str,
+    subtitle: Option<&str>,
+    rows: &[FormRow<'_>],
+    client_width: i32,
+) -> Option<FormResult> {
+    if rows.is_empty() {
+        return None;
+    }
+    let dpi = dpi_of(owner);
+    let padding = scale(20, dpi);
+    let row_height = scale(38, dpi);
+    let field_height = scale(26, dpi);
+    let title_height = scale(26, dpi);
+    let subtitle_height = if subtitle.is_some() {
+        scale(20, dpi)
+    } else {
+        0
+    };
+    let button_height = scale(30, dpi);
+    let client_height = padding
+        + title_height
+        + subtitle_height
+        + scale(10, dpi)
+        + rows.len() as i32 * row_height
+        + scale(14, dpi)
+        + button_height
+        + scale(18, dpi);
+
+    let (dialog, state_ptr) = create_dialog(owner, title, subtitle, client_width, client_height)?;
+    let width = scale(client_width, dpi);
+    let state = unsafe { &mut *state_ptr };
+
+    let label_width = scale(190, dpi);
+    let field_left = padding + label_width + scale(10, dpi);
+    let field_right = width - padding;
+    let fields_top = padding + title_height + subtitle_height + scale(10, dpi);
+    let body_font = state.fonts.body();
+
+    for (index, row) in rows.iter().enumerate() {
+        let top = fields_top + index as i32 * row_height;
+        let field_top = top + (row_height - field_height) / 2;
+        state.labels.push((
+            row.label.to_string(),
+            controls::rect(padding, top, padding + label_width, top + row_height),
+        ));
+        let field = controls::rect(field_left, field_top, field_right, field_top + field_height);
+        state.fields.push(field);
+
+        match &row.kind {
+            FormRowKind::Text { value } => {
+                let edit_area = controls::rect(
+                    field.left + scale(7, dpi),
+                    field.top + scale(3, dpi),
+                    field.right - scale(7, dpi),
+                    field.bottom - scale(3, dpi),
+                );
+                let edit = create_edit(dialog, value, &edit_area, body_font);
+                state.slots.push(Slot::Edit(state.edits.len()));
+                state.edits.push(edit as isize);
+            }
+            FormRowKind::Domain { value, options } => {
+                let mut items: Vec<(String, Option<String>)> = options
+                    .iter()
+                    .map(|item| (item.clone(), Some(item.clone())))
+                    .collect();
+                // 旧域名不在候选列表时补到首位；新增网站时给出「请选择域名」占位项。
+                if value.is_empty() {
+                    items.insert(0, ("请选择域名".to_string(), Some(String::new())));
+                } else if !items
+                    .iter()
+                    .any(|(label, _)| label.eq_ignore_ascii_case(value))
+                {
+                    items.insert(0, (value.to_string(), Some(value.to_string())));
+                }
+                let selected = items
+                    .iter()
+                    .position(|(label, _)| label.eq_ignore_ascii_case(value))
+                    .unwrap_or(0);
+                let (combo, map) = create_combo(dialog, &field, &items, selected, body_font);
+                state.slots.push(Slot::Combo(state.combos.len()));
+                state.combos.push((combo as isize, map));
+            }
+            FormRowKind::Php { options, selected } => {
+                let selected = selected
+                    .and_then(|current| {
+                        options
+                            .iter()
+                            .position(|(_, id)| id.as_deref() == Some(current))
+                    })
+                    .unwrap_or(0);
+                let (combo, map) = create_combo(dialog, &field, options, selected, body_font);
+                state.slots.push(Slot::Combo(state.combos.len()));
+                state.php_combo = Some(state.combos.len());
+                state.combos.push((combo as isize, map));
+            }
+        }
+    }
+
+    let gap = scale(10, dpi);
+    let button_width = scale(92, dpi);
+    let button_top = client_height - scale(18, dpi) - button_height;
+    let ok = controls::rect(
+        width - padding - button_width,
+        button_top,
+        width - padding,
+        button_top + button_height,
+    );
+    let cancel = controls::rect(
+        ok.left - gap - button_width,
+        button_top,
+        ok.left - gap,
+        button_top + button_height,
+    );
+    state.buttons = [ok, cancel];
+
+    let focus = state.edits.first().copied().unwrap_or(0) as HWND;
+    run_modal(dialog, owner, focus);
+    let mut state = unsafe { Box::from_raw(state_ptr) };
+    let values = state.result.take()?;
+    Some(FormResult {
+        values,
+        php: state.php_result.take(),
+    })
+}
+
 fn dpi_of(owner: HWND) -> u32 {
     let dpi = unsafe { GetDpiForWindow(owner) };
     dpi.max(96)
 }
 
+/// 创建无边框、无标题栏的表单窗口：外观全部自绘。
 fn create_dialog(
     owner: HWND,
     title: &str,
+    subtitle: Option<&str>,
     client_width: i32,
     client_height: i32,
 ) -> Option<(HWND, *mut DialogState)> {
     ensure_class();
     let dpi = dpi_of(owner);
-    let style = WS_POPUP | WS_CAPTION | WS_SYSMENU;
-
-    let mut frame = RECT {
-        left: 0,
-        top: 0,
-        right: scale(client_width, dpi),
-        bottom: scale(client_height, dpi),
-    };
-    unsafe {
-        AdjustWindowRectEx(&mut frame, style, 0, 0);
-    }
-    let width = frame.right - frame.left;
-    let height = frame.bottom - frame.top;
+    let width = scale(client_width, dpi);
+    let height = scale(client_height, dpi);
 
     let mut owner_rect = RECT::default();
     unsafe {
@@ -797,12 +743,12 @@ fn create_dialog(
     let title_wide = wide(title);
     let hwnd = unsafe {
         CreateWindowExW(
-            0,
+            WS_EX_TOOLWINDOW,
             class_name.as_ptr(),
             title_wide.as_ptr(),
-            style,
-            x,
-            y,
+            WS_POPUP | WS_CLIPCHILDREN,
+            x.max(0),
+            y.max(0),
             width,
             height,
             owner,
@@ -815,13 +761,28 @@ fn create_dialog(
         return None;
     }
 
+    let theme = current_theme();
+    let field_color = theme::mix(theme.card_bg, theme.card_border, 0.35);
+    let brush = unsafe { CreateSolidBrush(field_color) };
+
     let state_ptr = Box::into_raw(Box::new(DialogState {
         owner,
+        dpi,
+        fonts: FontSet::create(dpi),
+        field_brush: brush as isize,
+        title: title.to_string(),
+        subtitle: subtitle.map(str::to_string),
+        labels: Vec::new(),
+        fields: Vec::new(),
+        slots: Vec::new(),
         edits: Vec::new(),
-        combo: 0,
-        combo_values: Vec::new(),
+        combos: Vec::new(),
+        php_combo: None,
+        buttons: [RECT::default(); 2],
+        hover: None,
+        tracking: false,
         result: None,
-        combo_result: None,
+        php_result: None,
     }));
     unsafe {
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
@@ -829,46 +790,124 @@ fn create_dialog(
     Some((hwnd, state_ptr))
 }
 
-fn add_control(
-    parent: HWND,
-    class: &str,
-    text: &str,
-    style: u32,
-    x: i32,
-    y: i32,
-    width: i32,
-    height: i32,
-    id: i32,
-) -> HWND {
-    let class_name = wide(class);
+fn create_edit(parent: HWND, text: &str, area: &RECT, font: HFONT) -> HWND {
+    let class_name = wide("EDIT");
     let text = wide(text);
     let hwnd = unsafe {
         CreateWindowExW(
             0,
             class_name.as_ptr(),
             text.as_ptr(),
-            style,
-            x,
-            y,
-            width,
-            height,
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | ES_AUTOHSCROLL as u32,
+            area.left,
+            area.top,
+            area.right - area.left,
+            area.bottom - area.top,
             parent,
-            id as usize as *mut core::ffi::c_void,
+            ptr::null_mut(),
             GetModuleHandleW(ptr::null()),
             ptr::null(),
         )
     };
     if !hwnd.is_null() {
         unsafe {
-            SendMessageW(
-                hwnd,
-                WM_SETFONT,
-                GetStockObject(DEFAULT_GUI_FONT) as usize,
-                1,
-            );
+            SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+            // 输入框持有焦点，回车 / Esc 需要转发给对话框；保存原窗口过程供转发。
+            let previous = SetWindowLongPtrW(hwnd, GWLP_WNDPROC, edit_proc as *const () as isize);
+            if let Ok(mut procs) = EDIT_PROCS.lock() {
+                procs.push((hwnd as isize, previous));
+            }
         }
     }
     hwnd
+}
+
+/// 编辑框子类化：回车提交、Esc 取消，其余消息交回系统编辑框处理。
+unsafe extern "system" fn edit_proc(
+    hwnd: HWND,
+    message: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    if message == WM_KEYDOWN {
+        match wparam as u32 {
+            code if code == VK_RETURN as u32 => {
+                unsafe {
+                    commit_dialog(GetParent(hwnd));
+                }
+                return 0;
+            }
+            code if code == VK_ESCAPE as u32 => {
+                unsafe {
+                    DestroyWindow(GetParent(hwnd));
+                }
+                return 0;
+            }
+            _ => {}
+        }
+    }
+    let previous = EDIT_PROCS
+        .lock()
+        .ok()
+        .and_then(|procs| {
+            procs
+                .iter()
+                .find(|(handle, _)| *handle == hwnd as isize)
+                .map(|(_, proc)| *proc)
+        })
+        .unwrap_or(0);
+    if previous == 0 {
+        return unsafe { DefWindowProcW(hwnd, message, wparam, lparam) };
+    }
+    let proc: unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT =
+        unsafe { std::mem::transmute(previous) };
+    unsafe { CallWindowProcW(Some(proc), hwnd, message, wparam, lparam) }
+}
+
+/// 下拉列表：`items` 为（显示文本，返回值）；返回控件与返回值映射。
+fn create_combo(
+    parent: HWND,
+    field: &RECT,
+    items: &[(String, Option<String>)],
+    selected: usize,
+    font: HFONT,
+) -> (HWND, Vec<Option<String>>) {
+    let class_name = wide("COMBOBOX");
+    let item_height = field.bottom - field.top;
+    let height = item_height + items.len().min(8) as i32 * item_height;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWNLIST,
+            field.left,
+            field.top - 1,
+            field.right - field.left,
+            height,
+            parent,
+            ptr::null_mut(),
+            GetModuleHandleW(ptr::null()),
+            ptr::null(),
+        )
+    };
+    let mut values = Vec::with_capacity(items.len());
+    if hwnd.is_null() {
+        return (hwnd, values);
+    }
+    unsafe {
+        SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+        for (index, (label, value)) in items.iter().enumerate() {
+            let label = wide(label);
+            let item = SendMessageW(hwnd, CB_ADDSTRING, 0, label.as_ptr() as isize);
+            if item >= 0 {
+                SendMessageW(hwnd, CB_SETITEMDATA, item as usize, index as isize);
+            }
+            values.push(value.clone());
+        }
+        SendMessageW(hwnd, CB_SETCURSEL, selected, 0);
+    }
+    (hwnd, values)
 }
 
 fn run_modal(dialog: HWND, owner: HWND, focus: HWND) {
@@ -886,9 +925,24 @@ fn run_modal(dialog: HWND, owner: HWND, focus: HWND) {
             if result == 0 || result == -1 {
                 break;
             }
+            if IsDialogMessageW(dialog, &message) != 0 {
+                continue;
+            }
             TranslateMessage(&message);
             DispatchMessageW(&message);
         }
+    }
+}
+
+/// 模态框关闭后恢复主窗口：重新启用、置到最前并取回前台。
+///
+/// 仅调用 `SetForegroundWindow` 时，系统可能因前台锁拒绝，主窗口会留在其他应用后面；
+/// 先用 `BringWindowToTop` 提升 z 序，再取回前台。
+fn restore_owner(owner: HWND) {
+    unsafe {
+        EnableWindow(owner, 1);
+        BringWindowToTop(owner);
+        SetForegroundWindow(owner);
     }
 }
 
@@ -905,7 +959,7 @@ fn ensure_class() {
         hInstance: unsafe { GetModuleHandleW(ptr::null()) },
         hIcon: ptr::null_mut(),
         hCursor: unsafe { LoadCursorW(ptr::null_mut(), IDC_ARROW) },
-        hbrBackground: (COLOR_WINDOW as usize + 1) as HBRUSH,
+        hbrBackground: ptr::null_mut(),
         lpszMenuName: ptr::null(),
         lpszClassName: class_name.as_ptr(),
     };
@@ -927,6 +981,199 @@ fn read_control_text(hwnd: HWND) -> String {
     String::from_utf16_lossy(&buffer[..length as usize])
 }
 
+fn control_of_slot(state: &DialogState, index: usize) -> Option<HWND> {
+    match state.slots.get(index)? {
+        Slot::Edit(position) => state.edits.get(*position).map(|handle| *handle as HWND),
+        Slot::Combo(position) => state
+            .combos
+            .get(*position)
+            .map(|(handle, _)| *handle as HWND),
+    }
+}
+
+/// 表单卡片：标题、标签、输入框底与按钮全部自绘，与主界面风格一致。
+fn draw_form(hwnd: HWND, target: HDC) {
+    let mut client = RECT::default();
+    unsafe {
+        GetClientRect(hwnd, &mut client);
+    }
+    let width = client.right;
+    let height = client.bottom;
+    if width <= 0 || height <= 0 {
+        return;
+    }
+    let state = unsafe { state_of(hwnd) };
+    if state.is_null() {
+        return;
+    }
+    let state = unsafe { &*state };
+    let theme = current_theme();
+    let dpi = state.dpi;
+    let padding = scale(20, dpi);
+    let radius = scale(12, dpi);
+    let focus = unsafe { GetFocus() };
+
+    controls::draw_double_buffered(target, width, height, |hdc| {
+        controls::fill_rect(hdc, &client, theme.window_bg);
+        let card = controls::rect(0, 0, width, height);
+        controls::fill_round_rect(hdc, &card, radius, theme.card_bg);
+        controls::stroke_round_rect(hdc, &card, radius, theme.card_border, 1);
+
+        let title_height = scale(26, dpi);
+        let dot = scale(8, dpi);
+        let dot_top = padding + (title_height - dot) / 2;
+        controls::fill_ellipse(
+            hdc,
+            &controls::rect(padding, dot_top, padding + dot, dot_top + dot),
+            theme.accent,
+        );
+        let title_area = controls::rect(
+            padding + dot + scale(10, dpi),
+            padding,
+            width - padding,
+            padding + title_height,
+        );
+        controls::draw_text(
+            hdc,
+            &state.title,
+            title_area,
+            state.fonts.card_title(),
+            theme.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        if let Some(subtitle) = state.subtitle.as_ref() {
+            let area = controls::rect(
+                padding,
+                title_area.bottom,
+                width - padding,
+                title_area.bottom + scale(20, dpi),
+            );
+            controls::draw_text(
+                hdc,
+                subtitle,
+                area,
+                state.fonts.small(),
+                theme.text_secondary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+
+        let field_fill = theme::mix(theme.card_bg, theme.card_border, 0.35);
+        for (index, field) in state.fields.iter().enumerate() {
+            let focused = control_of_slot(state, index)
+                .map(|control| control == focus)
+                .unwrap_or(false);
+            controls::fill_round_rect(hdc, field, scale(6, dpi), field_fill);
+            controls::stroke_round_rect(
+                hdc,
+                field,
+                scale(6, dpi),
+                if focused {
+                    theme.accent
+                } else {
+                    theme.card_border
+                },
+                1,
+            );
+        }
+
+        for (label, area) in &state.labels {
+            controls::draw_text(
+                hdc,
+                label,
+                *area,
+                state.fonts.body(),
+                theme.text_secondary,
+                DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+            );
+        }
+
+        let primary_hover = state.hover == Some(0);
+        draw_modal_button(
+            hdc,
+            &state.buttons[0],
+            "确定",
+            &state.fonts,
+            dpi,
+            if primary_hover {
+                theme::mix(theme.accent, theme::rgb(0, 0, 0), 0.10)
+            } else {
+                theme.accent
+            },
+            theme.accent,
+            theme.accent_text,
+        );
+        let secondary_hover = state.hover == Some(1);
+        draw_modal_button(
+            hdc,
+            &state.buttons[1],
+            "取消",
+            &state.fonts,
+            dpi,
+            if secondary_hover {
+                theme.nav_item_hover
+            } else {
+                theme.card_bg
+            },
+            if secondary_hover {
+                theme.accent
+            } else {
+                theme.card_border
+            },
+            theme.text_primary,
+        );
+    });
+}
+
+fn hit_form_button(state: &DialogState, x: i32, y: i32) -> Option<usize> {
+    state
+        .buttons
+        .iter()
+        .position(|area| x >= area.left && x < area.right && y >= area.top && y < area.bottom)
+}
+
+/// 读取全部字段并关闭对话框。
+unsafe fn commit_dialog(hwnd: HWND) {
+    let state = unsafe { state_of(hwnd) };
+    if state.is_null() {
+        return;
+    }
+    let state = unsafe { &mut *state };
+    let mut values = Vec::with_capacity(state.slots.len());
+    for index in 0..state.slots.len() {
+        let value = match &state.slots[index] {
+            Slot::Edit(position) => read_control_text(state.edits[*position] as HWND),
+            Slot::Combo(position) => {
+                let (combo, items) = &state.combos[*position];
+                let selected = unsafe { SendMessageW(*combo as HWND, CB_GETCURSEL, 0, 0) };
+                if selected >= 0 {
+                    items
+                        .get(selected as usize)
+                        .cloned()
+                        .flatten()
+                        .unwrap_or_default()
+                } else {
+                    String::new()
+                }
+            }
+        };
+        values.push(value);
+    }
+    if let Some(position) = state.php_combo {
+        let (combo, items) = &state.combos[position];
+        let selected = unsafe { SendMessageW(*combo as HWND, CB_GETCURSEL, 0, 0) };
+        state.php_result = Some(if selected >= 0 {
+            items.get(selected as usize).cloned().unwrap_or(None)
+        } else {
+            None
+        });
+    }
+    state.result = Some(values);
+    unsafe {
+        DestroyWindow(hwnd);
+    }
+}
+
 unsafe extern "system" fn dialog_proc(
     hwnd: HWND,
     message: u32,
@@ -934,39 +1181,101 @@ unsafe extern "system" fn dialog_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     match message {
-        WM_COMMAND => {
-            let id = (wparam & 0xFFFF) as i32;
-            if id == ID_OK {
-                let state = unsafe { state_of(hwnd) };
-                if !state.is_null() {
-                    let mut values = Vec::new();
-                    for edit in unsafe { &(*state).edits } {
-                        values.push(read_control_text(*edit as HWND));
-                    }
+        WM_PAINT => {
+            let mut paint = PAINTSTRUCT::default();
+            let hdc = unsafe { BeginPaint(hwnd, &mut paint) };
+            if !hdc.is_null() {
+                draw_form(hwnd, hdc);
+                unsafe {
+                    EndPaint(hwnd, &paint);
+                }
+            }
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_CTLCOLOREDIT | WM_CTLCOLORLISTBOX => {
+            let state = unsafe { state_of(hwnd) };
+            if state.is_null() {
+                return 0;
+            }
+            let theme = current_theme();
+            unsafe {
+                SetBkColor(
+                    wparam as HDC,
+                    theme::mix(theme.card_bg, theme.card_border, 0.35),
+                );
+                SetTextColor(wparam as HDC, theme.text_primary);
+                (*state).field_brush as LRESULT
+            }
+        }
+        WM_MOUSEMOVE => {
+            let state = unsafe { state_of(hwnd) };
+            if state.is_null() {
+                return 0;
+            }
+            let (x, y) = mouse_xy(lparam);
+            let state = unsafe { &mut *state };
+            let hover = hit_form_button(state, x, y);
+            if hover != state.hover {
+                state.hover = hover;
+                unsafe {
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+            }
+            if !state.tracking {
+                track_leave(hwnd);
+                state.tracking = true;
+            }
+            0
+        }
+        WM_MOUSELEAVE => {
+            let state = unsafe { state_of(hwnd) };
+            if !state.is_null() {
+                let state = unsafe { &mut *state };
+                state.tracking = false;
+                if state.hover.take().is_some() {
                     unsafe {
-                        (*state).result = Some(values);
-                        if (*state).combo != 0 {
-                            let combo = (*state).combo as HWND;
-                            let selected = SendMessageW(combo, CB_GETCURSEL, 0, 0);
-                            let chosen = if selected >= 0 {
-                                let index =
-                                    SendMessageW(combo, CB_GETITEMDATA, selected as usize, 0);
-                                let options = &(*state).combo_values;
-                                options.get(index as usize).cloned().unwrap_or(None)
-                            } else {
-                                None
-                            };
-                            (*state).combo_result = Some(chosen);
-                        }
+                        InvalidateRect(hwnd, ptr::null(), 0);
                     }
                 }
-                unsafe {
+            }
+            0
+        }
+        WM_LBUTTONDOWN => {
+            let state = unsafe { state_of(hwnd) };
+            if state.is_null() {
+                return 0;
+            }
+            let (x, y) = mouse_xy(lparam);
+            match hit_form_button(unsafe { &*state }, x, y) {
+                Some(0) => unsafe { commit_dialog(hwnd) },
+                Some(_) => unsafe {
                     DestroyWindow(hwnd);
-                }
-            } else if id == ID_CANCEL {
-                unsafe {
+                },
+                None => {}
+            }
+            0
+        }
+        WM_KEYDOWN => {
+            match wparam as u32 {
+                code if code == VK_RETURN as u32 => unsafe { commit_dialog(hwnd) },
+                code if code == VK_ESCAPE as u32 => unsafe {
                     DestroyWindow(hwnd);
-                }
+                },
+                _ => {}
+            }
+            0
+        }
+        // 输入框 / 下拉列表的焦点与选择变化都会走到这里，重绘焦点环。
+        WM_COMMAND => {
+            match (wparam & 0xFFFF) as i32 {
+                1 => unsafe { commit_dialog(hwnd) },
+                2 => unsafe {
+                    DestroyWindow(hwnd);
+                },
+                _ => unsafe {
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                },
             }
             0
         }
@@ -980,14 +1289,23 @@ unsafe extern "system" fn dialog_proc(
             let state = unsafe { state_of(hwnd) };
             if !state.is_null() {
                 let owner = unsafe { (*state).owner };
-                unsafe {
-                    EnableWindow(owner, 1);
-                    SetForegroundWindow(owner);
-                }
+                restore_owner(owner);
             }
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, message, wparam, lparam) },
+    }
+}
+
+fn track_leave(hwnd: HWND) {
+    let mut track = TRACKMOUSEEVENT {
+        cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+        dwFlags: TME_LEAVE,
+        hwndTrack: hwnd,
+        dwHoverTime: 0,
+    };
+    unsafe {
+        TrackMouseEvent(&mut track);
     }
 }
 
@@ -1130,10 +1448,7 @@ unsafe extern "system" fn modal_proc(
             let state = unsafe { modal_state_of(hwnd) };
             if !state.is_null() {
                 let owner = unsafe { (*state).owner };
-                unsafe {
-                    EnableWindow(owner, 1);
-                    SetForegroundWindow(owner);
-                }
+                restore_owner(owner);
             }
             0
         }

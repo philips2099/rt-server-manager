@@ -160,6 +160,7 @@ pub struct UiRuntime {
     hover_diagnosis_action: Option<DiagnosisAction>,
     hover_settings_action: Option<SettingsAction>,
     hover_soft_row: Option<usize>,
+    hover_topmost: bool,
     tracking_mouse: bool,
 }
 
@@ -180,6 +181,7 @@ impl UiRuntime {
             hover_diagnosis_action: None,
             hover_settings_action: None,
             hover_soft_row: None,
+            hover_topmost: false,
             tracking_mouse: false,
         }
     }
@@ -255,6 +257,20 @@ impl UiRuntime {
 
     pub fn hover_soft_row(&self) -> Option<usize> {
         self.hover_soft_row
+    }
+
+    /// 窗口置顶按钮是否处于悬停状态。
+    pub fn hover_topmost(&self) -> bool {
+        self.hover_topmost
+    }
+
+    /// 更新置顶按钮的悬停状态，返回是否有变化。
+    pub fn set_topmost_hover(&mut self, hovered: bool) -> bool {
+        if self.hover_topmost == hovered {
+            return false;
+        }
+        self.hover_topmost = hovered;
+        true
     }
 
     /// 更新软件管理页列表行的悬停状态，返回是否有变化。

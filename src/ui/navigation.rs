@@ -29,10 +29,10 @@ impl NavPage {
         NavPage::Sites,
         NavPage::Php,
         NavPage::Nginx,
-        NavPage::Logs,
         NavPage::Diagnostics,
         NavPage::Software,
         NavPage::Settings,
+        NavPage::Logs,
     ];
 
     pub fn title(self) -> &'static str {

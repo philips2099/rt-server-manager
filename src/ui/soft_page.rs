@@ -28,6 +28,8 @@ pub struct SoftRow {
     pub index: usize,
     pub rect: RECT,
     pub button: RECT,
+    /// 已安装时显示的「打开目录」按钮，定位到分类目录。
+    pub open: Option<RECT>,
     /// 进度条底槽（仅下载 / 卸载进行中时绘制）。
     pub bar: RECT,
     pub action: SoftAction,
@@ -75,6 +77,8 @@ pub fn build(layout: &Layout, dpi: u32, data: &SoftSnapshot<'_>) -> SoftView {
     let list_pad = scale(8, dpi);
     let row_height = scale(56, dpi);
     let button_width = scale(88, dpi);
+    let open_width = scale(78, dpi);
+    let button_gap = scale(8, dpi);
     let button_height = scale(26, dpi);
     let mut rows = Vec::new();
     let mut top = card.top + list_pad;
@@ -112,6 +116,15 @@ pub fn build(layout: &Layout, dpi: u32, data: &SoftSnapshot<'_>) -> SoftView {
                 row.right - padding,
                 center + button_height / 2,
             );
+            // 已安装时在「卸载」左侧增加「打开目录」。
+            let open = installed.then(|| {
+                controls::rect(
+                    button.left - button_gap - open_width,
+                    button.top,
+                    button.left - button_gap,
+                    button.bottom,
+                )
+            });
             let bar = controls::rect(
                 row.left + padding,
                 row.bottom - scale(6, dpi),
@@ -122,6 +135,7 @@ pub fn build(layout: &Layout, dpi: u32, data: &SoftSnapshot<'_>) -> SoftView {
                 index,
                 rect: row,
                 button,
+                open,
                 bar,
                 action: if installed {
                     SoftAction::Remove
@@ -152,6 +166,22 @@ pub fn hit_action(view: &SoftView, x: i32, y: i32) -> Option<(usize, SoftAction)
         .iter()
         .find(|row| !row.active && contains(&row.button, x, y))
         .map(|row| (row.index, row.action))
+}
+
+/// 命中整行，用于悬停高亮。
+pub fn hit_row(view: &SoftView, x: i32, y: i32) -> Option<usize> {
+    view.rows
+        .iter()
+        .find(|row| contains(&row.rect, x, y))
+        .map(|row| row.index)
+}
+
+/// 命中「打开目录」按钮。
+pub fn hit_open(view: &SoftView, x: i32, y: i32) -> Option<usize> {
+    view.rows
+        .iter()
+        .find(|row| row.open.map(|area| contains(&area, x, y)).unwrap_or(false))
+        .map(|row| row.index)
 }
 
 pub fn draw(
@@ -240,11 +270,56 @@ pub fn draw(
         if let Some(progress) = row.progress {
             draw_progress(hdc, row, theme, fonts, dpi, progress);
         }
+        // 已安装时先画「打开目录」，再画下载 / 卸载按钮。
+        if let Some(area) = row.open {
+            draw_secondary_button(
+                hdc,
+                &area,
+                "打开目录",
+                theme,
+                fonts,
+                dpi,
+                hover_row == Some(row.index),
+            );
+        }
         // 下载中已有文字进度，隐藏灰色按钮；卸载中仍然显示按钮说明状态。
         if !row.active || row.installed {
             draw_button(hdc, row, theme, fonts, dpi, hover_row == Some(row.index));
         }
     }
+}
+
+/// 次要按钮：白底 + 描边，用于「打开目录」这类不改变状态的操作。
+fn draw_secondary_button(
+    hdc: HDC,
+    area: &RECT,
+    label: &str,
+    theme: &Theme,
+    fonts: &FontSet,
+    dpi: u32,
+    hovered: bool,
+) {
+    let radius = scale(6, dpi);
+    let fill = if hovered {
+        theme.nav_item_hover
+    } else {
+        theme.card_bg
+    };
+    let border = if hovered {
+        theme.accent
+    } else {
+        theme.card_border
+    };
+    controls::fill_round_rect(hdc, area, radius, fill);
+    controls::stroke_round_rect(hdc, area, radius, border, 1);
+    controls::draw_text(
+        hdc,
+        label,
+        *area,
+        fonts.body(),
+        theme.text_primary,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
 }
 
 fn draw_tabs(

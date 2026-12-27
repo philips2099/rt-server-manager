@@ -55,11 +55,12 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, HICON, IDC_ARROW,
-    IDI_APPLICATION, IMAGE_ICON, KillTimer, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadIconW,
-    LoadImageW, MINMAXINFO, MSG, PostQuitMessage, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
-    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
+    AdjustWindowRectEx, BringWindowToTop, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW,
+    DefWindowProcW, DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW,
+    HICON, HWND_NOTOPMOST, HWND_TOPMOST, IDC_ARROW, IDI_APPLICATION, IMAGE_ICON, KillTimer,
+    LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadIconW, LoadImageW, MINMAXINFO, MSG,
+    PostQuitMessage, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE,
+    SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_COMMAND,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
@@ -130,6 +131,8 @@ struct Snapshot {
     diag_generated_at: String,
     hover_settings_action: Option<SettingsAction>,
     hover_soft_row: Option<usize>,
+    topmost: bool,
+    hover_topmost: bool,
     soft_categories: &'static [SoftCategory],
     soft_category: usize,
     soft_installed: HashMap<String, PathBuf>,
@@ -190,7 +193,6 @@ pub fn run() -> AppResult<()> {
 
     let dpi = unsafe { GetDpiForWindow(hwnd) };
     state::with_state(|s| s.ui.set_dpi(dpi));
-    logs::info(format!("主窗口已创建，当前 DPI：{dpi}"));
 
     // 扫描程序目录下的 nginx\* 与 php\*，自动登记可用版本。
     let detected = state::with_state(actions::auto_detect_local_versions).unwrap_or_default();
@@ -460,7 +462,6 @@ unsafe extern "system" fn window_proc(
             let minimize =
                 state::with_state(|state| state.config.minimize_to_tray).unwrap_or(false);
             if minimize {
-                logs::info("主窗口已隐藏到系统托盘");
                 unsafe {
                     ShowWindow(hwnd, SW_HIDE);
                 }
@@ -474,7 +475,6 @@ unsafe extern "system" fn window_proc(
         }
         WM_DESTROY => {
             tray::remove(hwnd);
-            logs::info("主窗口已销毁，程序退出");
             unsafe {
                 PostQuitMessage(0);
             }
@@ -589,6 +589,8 @@ fn render(hwnd: HWND, target: HDC) {
                 .unwrap_or_default(),
             hover_settings_action: state.ui.hover_settings_action(),
             hover_soft_row: state.ui.hover_soft_row(),
+            topmost: state.topmost,
+            hover_topmost: state.ui.hover_topmost(),
             soft_categories: crate::soft::categories(),
             soft_category: state.soft.category,
             soft_installed: state.soft.installed.clone(),
@@ -712,6 +714,15 @@ fn render(hwnd: HWND, target: HDC) {
                 hover_soft_row: snapshot.hover_soft_row,
             },
         );
+        draw_topmost_button(
+            memory,
+            &layout,
+            &theme,
+            &snapshot.fonts,
+            snapshot.dpi,
+            snapshot.topmost,
+            snapshot.hover_topmost,
+        );
         draw_status_bar(memory, &layout, &theme, &snapshot);
         if let Some(toast) = snapshot.toast.as_ref() {
             pages::draw_toast(
@@ -724,6 +735,90 @@ fn render(hwnd: HWND, target: HDC) {
             );
         }
     });
+}
+
+fn hit_rect(area: &RECT, x: i32, y: i32) -> bool {
+    x >= area.left && x < area.right && y >= area.top && y < area.bottom
+}
+
+/// 内容区右上角的「置顶」按钮，绘制与命中测试共用。
+fn topmost_rect(layout: &Layout, dpi: u32) -> RECT {
+    let padding = scale(layout::CONTENT_PADDING, dpi);
+    let width = scale(56, dpi);
+    let height = scale(26, dpi);
+    let right = layout.content.right - padding;
+    let top = layout.content.top + padding + scale(2, dpi);
+    controls::rect(right - width, top, right, top + height)
+}
+
+/// 置顶按钮：未启用时白底描边，启用后使用主题强调色。
+fn draw_topmost_button(
+    hdc: HDC,
+    layout: &Layout,
+    theme: &Theme,
+    fonts: &FontSet,
+    dpi: u32,
+    active: bool,
+    hovered: bool,
+) {
+    let area = topmost_rect(layout, dpi);
+    let radius = scale(13, dpi);
+    let (fill, border, text) = if active {
+        let fill = if hovered {
+            crate::ui::theme::mix(theme.accent, crate::ui::theme::rgb(0, 0, 0), 0.08)
+        } else {
+            theme.accent
+        };
+        (fill, theme.accent, theme.accent_text)
+    } else if hovered {
+        (theme.nav_item_hover, theme.accent, theme.text_primary)
+    } else {
+        (theme.card_bg, theme.card_border, theme.text_secondary)
+    };
+    controls::fill_round_rect(hdc, &area, radius, fill);
+    controls::stroke_round_rect(hdc, &area, radius, border, 1);
+    controls::draw_text(
+        hdc,
+        "置顶",
+        area,
+        fonts.small(),
+        text,
+        DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+}
+
+/// 切换窗口置顶；置顶后窗口不会再被其他应用盖住。
+fn toggle_topmost(hwnd: HWND) {
+    let topmost = state::with_state(|state| {
+        state.topmost = !state.topmost;
+        state.topmost
+    })
+    .unwrap_or(false);
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            if topmost {
+                HWND_TOPMOST
+            } else {
+                HWND_NOTOPMOST
+            },
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        BringWindowToTop(hwnd);
+        SetForegroundWindow(hwnd);
+    }
+    state::with_state(|state| {
+        state.set_status(if topmost {
+            "窗口已置顶".to_string()
+        } else {
+            "已取消窗口置顶".to_string()
+        })
+    });
+    invalidate(hwnd);
 }
 
 fn draw_status_bar(hdc: HDC, layout: &Layout, theme: &Theme, snapshot: &Snapshot) {
@@ -953,11 +1048,14 @@ fn update_hover(hwnd: HWND, lparam: LPARAM) {
         let soft_row = if state.page == NavPage::Software && nav_hover.is_none() {
             let data = soft_snapshot(state);
             let view = soft_page::build(&layout, state.ui.dpi(), &data);
-            soft_page::hit_action(&view, x, y).map(|(index, _)| index)
+            soft_page::hit_row(&view, x, y)
         } else {
             None
         };
         changed |= state.ui.set_soft_hover(soft_row);
+        let topmost_hover =
+            nav_hover.is_none() && hit_rect(&topmost_rect(&layout, state.ui.dpi()), x, y);
+        changed |= state.ui.set_topmost_hover(topmost_hover);
         changed
     })
     .unwrap_or(false);
@@ -975,6 +1073,9 @@ fn handle_click(hwnd: HWND, lparam: LPARAM) {
         let layout = layout::compute(width, height, state.ui.dpi());
         if let Some(page) = layout.nav_page_at(x, y) {
             return Some(ClickTarget::Nav(page));
+        }
+        if hit_rect(&topmost_rect(&layout, state.ui.dpi()), x, y) {
+            return Some(ClickTarget::ToggleTopmost);
         }
         match state.page {
             NavPage::Php => {
@@ -1039,6 +1140,9 @@ fn handle_click(hwnd: HWND, lparam: LPARAM) {
                 if let Some(index) = soft_page::hit_tab(&view, x, y) {
                     return Some(ClickTarget::SoftTab(index));
                 }
+                if let Some(index) = soft_page::hit_open(&view, x, y) {
+                    return Some(ClickTarget::SoftOpen(index));
+                }
                 soft_page::hit_action(&view, x, y)
                     .map(|(index, action)| ClickTarget::SoftItem(index, action))
             }
@@ -1063,6 +1167,8 @@ fn handle_click(hwnd: HWND, lparam: LPARAM) {
         Some(ClickTarget::SettingsRow(index)) => select_settings_row(hwnd, index),
         Some(ClickTarget::SoftTab(index)) => select_soft_tab(hwnd, index),
         Some(ClickTarget::SoftItem(index, action)) => handle_soft_action(hwnd, index, action),
+        Some(ClickTarget::SoftOpen(index)) => open_soft_dir(hwnd, index),
+        Some(ClickTarget::ToggleTopmost) => toggle_topmost(hwnd),
         None => {}
     }
 }
@@ -1084,6 +1190,8 @@ enum ClickTarget {
     SettingsRow(usize),
     SoftTab(usize),
     SoftItem(usize, SoftAction),
+    SoftOpen(usize),
+    ToggleTopmost,
 }
 
 fn php_page_data(state: &state::AppState) -> php_page::PhpPageData<'_> {
@@ -1641,6 +1749,26 @@ fn select_soft_tab(hwnd: HWND, index: usize) {
     }
 }
 
+/// 打开软件分类目录（如 `<程序目录>\nginx`），用于查看已下载的版本。
+fn open_soft_dir(hwnd: HWND, index: usize) {
+    let dir = state::with_state(|state| {
+        let category = crate::soft::categories().get(state.soft.category)?;
+        category.items.get(index)?;
+        Some(state.paths.base_dir().join(&category.cat_dir))
+    })
+    .flatten();
+    let Some(dir) = dir else {
+        return;
+    };
+    if !dir.is_dir() {
+        show_error_toast(hwnd, format!("目录不存在：{}", dir.display()));
+        return;
+    }
+    if let Err(error) = shell::open_path(&dir) {
+        show_error_toast(hwnd, format!("无法打开目录：{error}"));
+    }
+}
+
 fn handle_soft_action(hwnd: HWND, index: usize, action: SoftAction) {
     let Some(target) = state::with_state(|state| soft_target(state, index)).flatten() else {
         return;
@@ -2151,25 +2279,74 @@ fn php_choice_options() -> Vec<(String, Option<String>)> {
     .unwrap_or_else(|| vec![("纯静态（不绑定 PHP）".to_string(), None)])
 }
 
+/// 网站编辑可选的本地域名；需要用户自行在 hosts 中指向 127.0.0.1。
+const SITE_DOMAINS: [&str; 20] = [
+    "localhost",
+    "web.test",
+    "app.test",
+    "site.test",
+    "api.test",
+    "dev.test",
+    "mgr.test",
+    "auth.test",
+    "static.test",
+    "img.test",
+    "admin.test",
+    "blog.test",
+    "crm.test",
+    "erp.test",
+    "shop.test",
+    "cdn.test",
+    "sso.test",
+    "pay.test",
+    "queue.test",
+    "cache.test",
+];
+
+/// 域名候选：过滤掉已被其他网站使用的域名，避免重复选择；当前域名始终保留。
+fn domain_choices(
+    state: &crate::app::state::AppState,
+    current: &str,
+    exclude_id: Option<&str>,
+) -> Vec<String> {
+    let used: Vec<&str> = state
+        .sites
+        .iter()
+        .filter(|site| Some(site.id.as_str()) != exclude_id)
+        .map(|site| site.domain.as_str())
+        .collect();
+    SITE_DOMAINS
+        .iter()
+        .filter(|domain| {
+            domain.eq_ignore_ascii_case(current)
+                || !used.iter().any(|used| used.eq_ignore_ascii_case(domain))
+        })
+        .map(|domain| (*domain).to_string())
+        .collect()
+}
+
 fn add_site(hwnd: HWND) {
     let Some(root) = shell::pick_folder(hwnd, "选择网站根目录") else {
         return;
     };
     let root_text = root.display().to_string();
     let options = php_choice_options();
-    let Some((values, php)) = dialogs::edit_site_form(
-        hwnd,
-        "添加网站",
-        &[
-            ("网站名称", ""),
-            ("域名（例如 site-a.test）", ""),
-            ("网站根目录", &root_text),
-            ("监听端口", "80"),
-        ],
-        "PHP 版本",
-        &options,
-        None,
-    ) else {
+    let domains = state::with_state(|state| domain_choices(state, "", None)).unwrap_or_default();
+    let form = dialogs::SiteForm {
+        name_label: "网站名称",
+        name: "",
+        domain_label: "域名（自行修改 HOSTS）",
+        domain: "",
+        domain_options: &domains,
+        root_label: "网站根目录",
+        root: &root_text,
+        port_label: "监听端口",
+        port: "80",
+        php_label: "PHP 版本",
+        php_options: &options,
+        php_selected: None,
+    };
+    let Some((values, php)) = dialogs::edit_site_form(hwnd, "添加网站", &form) else {
         return;
     };
 
@@ -2200,19 +2377,24 @@ fn edit_site(hwnd: HWND) {
     };
     let options = php_choice_options();
     let port_text = site.http_port.to_string();
-    let Some((values, php)) = dialogs::edit_site_form(
-        hwnd,
-        "编辑网站",
-        &[
-            ("网站名称", site.name.as_str()),
-            ("域名", site.domain.as_str()),
-            ("网站根目录", site.root.as_str()),
-            ("监听端口", &port_text),
-        ],
-        "PHP 版本",
-        &options,
-        site.php_version_id.as_deref(),
-    ) else {
+    let domains =
+        state::with_state(|state| domain_choices(state, &site.domain, Some(site.id.as_str())))
+            .unwrap_or_default();
+    let form = dialogs::SiteForm {
+        name_label: "网站名称",
+        name: site.name.as_str(),
+        domain_label: "域名（自行修改 HOSTS）",
+        domain: site.domain.as_str(),
+        domain_options: &domains,
+        root_label: "网站根目录",
+        root: site.root.as_str(),
+        port_label: "监听端口",
+        port: &port_text,
+        php_label: "PHP 版本",
+        php_options: &options,
+        php_selected: site.php_version_id.as_deref(),
+    };
+    let Some((values, php)) = dialogs::edit_site_form(hwnd, "编辑网站", &form) else {
         return;
     };
 
