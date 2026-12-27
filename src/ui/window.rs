@@ -1,12 +1,14 @@
 //! Win32 主窗口：窗口类注册、窗口过程、绘制调度与消息循环。
 
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::ptr;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::app::actions;
-use crate::app::orchestrator::EnvOutcome;
+use crate::app::orchestrator::{EnvOutcome, Stage};
 use crate::app::state;
+use crate::app::state::ToastKind;
 use crate::app::tasks::{self, EnvMode, TaskResult};
 use crate::backup::BackupEntry;
 use crate::core::config::{AppConfig, ConfigLoadOutcome};
@@ -22,6 +24,7 @@ use crate::php::fastcgi::{self, FastCgiInstance};
 use crate::php::model::PhpVersion;
 use crate::platform::{self, shell};
 use crate::sites::model::Site;
+use crate::soft::{SoftCategory, SoftProgress};
 use crate::ui::dashboard_page::{self, DashboardAction};
 use crate::ui::diagnosis_page::{self, DiagnosisAction};
 use crate::ui::dialogs;
@@ -33,6 +36,7 @@ use crate::ui::pages::{self, PageContext};
 use crate::ui::php_page::{self, PhpAction};
 use crate::ui::settings_page::{self, SettingsAction};
 use crate::ui::sites_page::{self, SiteAction};
+use crate::ui::soft_page::{self, SoftAction};
 use crate::ui::theme::Theme;
 use crate::ui::tray;
 use crate::ui::{FontSet, controls, navigation, scale};
@@ -63,21 +67,26 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.10";
+const WINDOW_TITLE: &str = "RT Server Manager 1.2.0";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
 const TIMER_LOG: usize = 2;
 const TIMER_BLINK: usize = 3;
 const TIMER_STATS: usize = 4;
+const TIMER_TOAST: usize = 5;
 const LOG_REFRESH_MIN_MS: u32 = 300;
 const LOG_REFRESH_MAX_MS: u32 = 5_000;
 const MONITOR_INTERVAL_MS: u32 = 2_000;
 const BLINK_INTERVAL_MS: u32 = 550;
 const STATS_INTERVAL_MS: u32 = 1_000;
+/// 轻提示的刷新间隔：只用于淡入淡出，提示结束后立即停止。
+const TOAST_INTERVAL_MS: u32 = 60;
 
 /// 绿色圆点闪烁状态：true 表示当前处于「显示」相位。
 static BLINK_ON: AtomicBool = AtomicBool::new(true);
+/// 轻提示定时器是否已启动，避免每次状态更新都重置计时。
+static TOAST_TIMER_ON: AtomicBool = AtomicBool::new(false);
 
 const DEFAULT_CLIENT_WIDTH: i32 = 1040;
 const DEFAULT_CLIENT_HEIGHT: i32 = 700;
@@ -120,6 +129,12 @@ struct Snapshot {
     diag_has_report: bool,
     diag_generated_at: String,
     hover_settings_action: Option<SettingsAction>,
+    hover_soft_row: Option<usize>,
+    soft_categories: &'static [SoftCategory],
+    soft_category: usize,
+    soft_installed: HashMap<String, PathBuf>,
+    soft_progress: HashMap<String, SoftProgress>,
+    soft_active: HashSet<String>,
     settings_backups: Vec<BackupEntry>,
     settings_selected: usize,
     settings_scroll: usize,
@@ -144,6 +159,9 @@ struct Snapshot {
     php_load_error: Option<String>,
     nginx_load_error: Option<String>,
     busy: bool,
+    /// 页面内轻提示与一键操作进度。
+    toast: Option<crate::app::state::Toast>,
+    env_progress: Option<crate::app::state::EnvProgress>,
 }
 
 pub fn run() -> AppResult<()> {
@@ -413,6 +431,7 @@ unsafe extern "system" fn window_proc(
                 TIMER_LOG => on_log_timer(hwnd),
                 TIMER_BLINK => on_blink_timer(hwnd),
                 TIMER_STATS => on_stats_timer(hwnd),
+                TIMER_TOAST => on_toast_timer(hwnd),
                 _ => on_monitor_timer(hwnd),
             }
             0
@@ -569,6 +588,12 @@ fn render(hwnd: HWND, target: HDC) {
                 .map(|report| report.generated_at.clone())
                 .unwrap_or_default(),
             hover_settings_action: state.ui.hover_settings_action(),
+            hover_soft_row: state.ui.hover_soft_row(),
+            soft_categories: crate::soft::categories(),
+            soft_category: state.soft.category,
+            soft_installed: state.soft.installed.clone(),
+            soft_progress: state.soft.progress.clone(),
+            soft_active: state.soft.active.clone(),
             settings_backups: state.settings.backups.clone(),
             settings_selected: state.settings.selected,
             settings_scroll: state.settings.scroll,
@@ -593,6 +618,11 @@ fn render(hwnd: HWND, target: HDC) {
             php_load_error: state.php_load_error.clone(),
             nginx_load_error: state.nginx_load_error.clone(),
             busy: state.busy,
+            toast: state
+                .toast
+                .clone()
+                .filter(|toast| toast.expires > std::time::Instant::now()),
+            env_progress: state.env.clone(),
         }
     }) {
         Some(snapshot) => snapshot,
@@ -601,6 +631,13 @@ fn render(hwnd: HWND, target: HDC) {
 
     let theme = Theme::for_config(&snapshot.config.theme);
     let layout = layout::compute(width, height, snapshot.dpi);
+    let soft = crate::soft::SoftSnapshot {
+        categories: snapshot.soft_categories,
+        category: snapshot.soft_category,
+        installed: &snapshot.soft_installed,
+        progress: &snapshot.soft_progress,
+        active: &snapshot.soft_active,
+    };
 
     controls::draw_double_buffered(target, width, height, |memory| {
         controls::fill_rect(memory, &client, theme.window_bg);
@@ -631,6 +668,7 @@ fn render(hwnd: HWND, target: HDC) {
                 sites: &snapshot.sites,
                 selected_site: snapshot.selected_site.as_deref(),
                 status_message: &snapshot.status_message,
+                env_progress: snapshot.env_progress.as_ref(),
                 php_load_error: snapshot.php_load_error.as_deref(),
                 nginx_load_error: snapshot.nginx_load_error.as_deref(),
                 sites_load_error: snapshot.sites_load_error.as_deref(),
@@ -670,9 +708,21 @@ fn render(hwnd: HWND, target: HDC) {
                 settings_scroll: snapshot.settings_scroll,
                 settings_backup_dir: &snapshot.settings_backup_dir,
                 hover_settings_action: snapshot.hover_settings_action,
+                soft: &soft,
+                hover_soft_row: snapshot.hover_soft_row,
             },
         );
         draw_status_bar(memory, &layout, &theme, &snapshot);
+        if let Some(toast) = snapshot.toast.as_ref() {
+            pages::draw_toast(
+                memory,
+                &layout,
+                &theme,
+                &snapshot.fonts,
+                snapshot.dpi,
+                toast,
+            );
+        }
     });
 }
 
@@ -868,6 +918,7 @@ fn update_hover(hwnd: HWND, lparam: LPARAM) {
                 state.ui.dpi(),
                 state.busy,
                 state.nginx.is_some() || !state.fastcgi.is_empty(),
+                state.env.as_ref(),
             );
             dashboard_page::hit_action(&view, x, y)
         } else {
@@ -898,6 +949,15 @@ fn update_hover(hwnd: HWND, lparam: LPARAM) {
             None
         };
         changed |= state.ui.set_settings_hover(settings_action);
+
+        let soft_row = if state.page == NavPage::Software && nav_hover.is_none() {
+            let data = soft_snapshot(state);
+            let view = soft_page::build(&layout, state.ui.dpi(), &data);
+            soft_page::hit_action(&view, x, y).map(|(index, _)| index)
+        } else {
+            None
+        };
+        changed |= state.ui.set_soft_hover(soft_row);
         changed
     })
     .unwrap_or(false);
@@ -948,6 +1008,7 @@ fn handle_click(hwnd: HWND, lparam: LPARAM) {
                     state.ui.dpi(),
                     state.busy,
                     state.nginx.is_some() || !state.fastcgi.is_empty(),
+                    state.env.as_ref(),
                 );
                 dashboard_page::hit_action(&view, x, y).map(ClickTarget::DashboardAction)
             }
@@ -972,6 +1033,15 @@ fn handle_click(hwnd: HWND, lparam: LPARAM) {
                 }
                 settings_page::hit_row(&view, x, y).map(ClickTarget::SettingsRow)
             }
+            NavPage::Software => {
+                let data = soft_snapshot(state);
+                let view = soft_page::build(&layout, state.ui.dpi(), &data);
+                if let Some(index) = soft_page::hit_tab(&view, x, y) {
+                    return Some(ClickTarget::SoftTab(index));
+                }
+                soft_page::hit_action(&view, x, y)
+                    .map(|(index, action)| ClickTarget::SoftItem(index, action))
+            }
         }
     })
     .flatten();
@@ -991,6 +1061,8 @@ fn handle_click(hwnd: HWND, lparam: LPARAM) {
         Some(ClickTarget::DiagRow(index)) => select_diag_row(hwnd, index),
         Some(ClickTarget::SettingsAction(action)) => handle_settings_action(hwnd, action),
         Some(ClickTarget::SettingsRow(index)) => select_settings_row(hwnd, index),
+        Some(ClickTarget::SoftTab(index)) => select_soft_tab(hwnd, index),
+        Some(ClickTarget::SoftItem(index, action)) => handle_soft_action(hwnd, index, action),
         None => {}
     }
 }
@@ -1010,6 +1082,8 @@ enum ClickTarget {
     DiagRow(usize),
     SettingsAction(SettingsAction),
     SettingsRow(usize),
+    SoftTab(usize),
+    SoftItem(usize, SoftAction),
 }
 
 fn php_page_data(state: &state::AppState) -> php_page::PhpPageData<'_> {
@@ -1062,8 +1136,22 @@ fn switch_page(hwnd: HWND, page: NavPage) {
         if page == NavPage::Settings {
             actions::refresh_backups(state);
         }
+        // 进入软件管理页时重新扫描安装目录，避免展示过期的安装状态。
+        if page == NavPage::Software {
+            actions::refresh_soft(state);
+        }
     });
     invalidate(hwnd);
+}
+
+fn soft_snapshot(state: &state::AppState) -> crate::soft::SoftSnapshot<'_> {
+    crate::soft::SoftSnapshot {
+        categories: crate::soft::categories(),
+        category: state.soft.category,
+        installed: &state.soft.installed,
+        progress: &state.soft.progress,
+        active: &state.soft.active,
+    }
 }
 
 /// 按「自动检测服务状态」设置启用或停用巡检定时器。
@@ -1087,6 +1175,44 @@ fn on_blink_timer(hwnd: HWND) {
         return;
     }
     BLINK_ON.fetch_xor(true, Ordering::Relaxed);
+    invalidate(hwnd);
+}
+
+/// 显示页面内提示（成功样式）并启动淡入淡出定时器。
+fn show_toast(hwnd: HWND, message: impl Into<String>) {
+    state::with_state(|app| app.toast(message));
+    ensure_toast_timer(hwnd);
+    invalidate(hwnd);
+}
+
+/// 显示页面内提示（错误样式）。
+fn show_error_toast(hwnd: HWND, message: impl Into<String>) {
+    state::with_state(|app| app.show_toast(message, ToastKind::Error));
+    ensure_toast_timer(hwnd);
+    invalidate(hwnd);
+}
+
+fn ensure_toast_timer(hwnd: HWND) {
+    if TOAST_TIMER_ON.swap(true, Ordering::Relaxed) {
+        return;
+    }
+    unsafe {
+        SetTimer(hwnd, TIMER_TOAST, TOAST_INTERVAL_MS, None);
+    }
+}
+
+/// 轻提示定时器：提示存在时按固定间隔重绘，结束后立即停止。
+fn on_toast_timer(hwnd: HWND) {
+    let active = state::with_state(|app| app.toast_active()).unwrap_or(false);
+    if active {
+        invalidate(hwnd);
+        return;
+    }
+    TOAST_TIMER_ON.store(false, Ordering::Relaxed);
+    unsafe {
+        KillTimer(hwnd, TIMER_TOAST);
+    }
+    // 再重绘一帧，清掉淡出后残留的旧画面。
     invalidate(hwnd);
 }
 
@@ -1260,7 +1386,7 @@ fn handle_diagnosis_action(hwnd: HWND, action: DiagnosisAction) {
                     state::with_state(|state| {
                         state.set_status("诊断报告已复制到剪贴板".to_string())
                     });
-                    dialogs::info(hwnd, "复制诊断报告", "诊断报告已复制到剪贴板。");
+                    show_toast(hwnd, "诊断报告已复制到剪贴板");
                 }
                 Err(error) => dialogs::error(hwnd, "复制诊断报告失败", &error),
             },
@@ -1381,7 +1507,7 @@ fn handle_settings_action(hwnd: HWND, action: SettingsAction) {
             .flatten();
             match target {
                 Some((index, name)) => {
-                    if dialogs::confirm(
+                    if dialogs::confirm_danger(
                         hwnd,
                         "恢复备份",
                         &format!(
@@ -1407,7 +1533,7 @@ fn handle_settings_action(hwnd: HWND, action: SettingsAction) {
             .flatten();
             match target {
                 Some((index, name)) => {
-                    if dialogs::confirm(
+                    if dialogs::confirm_danger(
                         hwnd,
                         "删除备份",
                         &format!("确定删除备份「{name}」吗？此操作不可撤销。"),
@@ -1444,7 +1570,14 @@ fn handle_settings_action(hwnd: HWND, action: SettingsAction) {
 
     match result {
         Some(Ok(message)) => {
-            state::with_state(|state| state.set_status(message));
+            let message = state::with_state(|state| {
+                state.set_status(message.clone());
+                message
+            })
+            .unwrap_or_default();
+            if !message.is_empty() {
+                show_toast(hwnd, message);
+            }
         }
         Some(Err(error)) => {
             logs::warn(format!("设置操作失败：{error}"));
@@ -1460,6 +1593,211 @@ fn show_main_window(hwnd: HWND) {
         ShowWindow(hwnd, SW_SHOW);
         SetForegroundWindow(hwnd);
     }
+}
+
+/// 软件管理页点击的条目信息，避免在 UI 线程反复查询内置目录。
+struct SoftTarget {
+    key: String,
+    display: String,
+    name: String,
+    cat_dir: String,
+    url: String,
+    installed: Option<PathBuf>,
+}
+
+/// 条目的 RT 登记归属：PHP / Nginx 版本需要同步移除登记。
+enum SoftOwner {
+    Php(String),
+    Nginx(String),
+    None,
+}
+
+fn soft_target(state: &state::AppState, index: usize) -> Option<SoftTarget> {
+    let category = crate::soft::categories().get(state.soft.category)?;
+    let item = category.items.get(index)?;
+    let key = crate::soft::item_key(category, item);
+    Some(SoftTarget {
+        installed: state.soft.installed.get(&key).cloned(),
+        key,
+        display: item.name.clone(),
+        name: item.name.clone(),
+        cat_dir: category.cat_dir.clone(),
+        url: item.url.clone(),
+    })
+}
+
+fn select_soft_tab(hwnd: HWND, index: usize) {
+    let changed = state::with_state(|state| {
+        if state.soft.category == index || index >= crate::soft::categories().len() {
+            return false;
+        }
+        state.soft.category = index;
+        state.ui.set_soft_hover(None);
+        true
+    })
+    .unwrap_or(false);
+    if changed {
+        invalidate(hwnd);
+    }
+}
+
+fn handle_soft_action(hwnd: HWND, index: usize, action: SoftAction) {
+    let Some(target) = state::with_state(|state| soft_target(state, index)).flatten() else {
+        return;
+    };
+    if state::with_state(|state| state.soft.is_active(&target.key)).unwrap_or(false) {
+        return;
+    }
+
+    match action {
+        SoftAction::Download => {
+            let base = state::with_state(|state| {
+                state.soft.begin(&target.key);
+                state.set_status(format!("开始下载 {}", target.display));
+                state.paths.base_dir().to_path_buf()
+            });
+            let Some(base) = base else {
+                return;
+            };
+            logs::info(format!("开始下载 {}：{}", target.display, target.url));
+            tasks::spawn_soft_download(
+                hwnd,
+                tasks::SoftJob {
+                    key: target.key,
+                    display: target.display,
+                    name: target.name,
+                    cat_dir: target.cat_dir,
+                    url: target.url,
+                    base,
+                },
+            );
+            invalidate(hwnd);
+        }
+        SoftAction::Remove => remove_soft(hwnd, target),
+    }
+}
+
+/// 卸载：运行中的版本拒绝删除，随后移除 RT 登记并在后台删除安装目录。
+fn remove_soft(hwnd: HWND, target: SoftTarget) {
+    let Some(dir) = target.installed.clone() else {
+        show_error_toast(hwnd, format!("{} 未检测到安装目录", target.display));
+        return;
+    };
+
+    let (owner, running) = state::with_state(|state| {
+        if let Some(version) = state
+            .php_versions
+            .iter()
+            .find(|version| crate::soft::same_path(std::path::Path::new(&version.root), &dir))
+        {
+            return (
+                SoftOwner::Php(version.id.clone()),
+                state.running_instance(&version.id).is_some(),
+            );
+        }
+        if let Some(version) = state
+            .nginx_versions
+            .iter()
+            .find(|version| crate::soft::same_path(std::path::Path::new(&version.root), &dir))
+        {
+            return (
+                SoftOwner::Nginx(version.id.clone()),
+                state.nginx_running(&version.id),
+            );
+        }
+        (SoftOwner::None, false)
+    })
+    .unwrap_or((SoftOwner::None, false));
+
+    if running {
+        show_error_toast(hwnd, "该版本正在运行，请先停止服务后再卸载");
+        return;
+    }
+
+    let text = format!(
+        "将删除目录：\n{}\n\n该操作不可恢复，卸载后需要重新下载才能再次使用。",
+        dir.display()
+    );
+    if !dialogs::confirm_danger(hwnd, &format!("卸载 {}", target.display), &text) {
+        return;
+    }
+
+    let started = state::with_state(|state| -> Result<(), String> {
+        match &owner {
+            SoftOwner::Php(id) => {
+                actions::remove_php(state, id)?;
+            }
+            SoftOwner::Nginx(id) => {
+                actions::remove_nginx(state, id)?;
+            }
+            SoftOwner::None => {}
+        }
+        state.soft.begin(&target.key);
+        state.set_status(format!("正在卸载 {}", target.display));
+        Ok(())
+    });
+    match started {
+        Some(Ok(())) => {}
+        Some(Err(error)) => {
+            show_error_toast(hwnd, format!("无法卸载：{error}"));
+            return;
+        }
+        None => return,
+    }
+
+    logs::info(format!("开始卸载 {}：{}", target.display, dir.display()));
+    tasks::spawn_soft_remove(hwnd, target.key, target.display, dir);
+    invalidate(hwnd);
+}
+
+fn handle_soft_installed(hwnd: HWND, key: &str, result: Result<String, String>) {
+    match result {
+        Ok(message) => {
+            // 下载完成后扫描本地目录，自动登记新安装的 PHP / Nginx 版本。
+            let detected =
+                state::with_state(actions::auto_detect_local_versions).unwrap_or_default();
+            if !detected.is_empty() {
+                logs::info(format!("软件安装后新增 {} 条版本登记", detected.len()));
+            }
+            state::with_state(|state| {
+                state.soft.finish(key);
+                state.set_status(message.clone());
+            });
+            state::with_state(actions::refresh_soft);
+            logs::info(message.clone());
+            show_toast(hwnd, message);
+        }
+        Err(error) => {
+            state::with_state(|state| {
+                state.soft.finish(key);
+                state.set_status(format!("下载失败：{error}"));
+            });
+            state::with_state(actions::refresh_soft);
+            logs::warn(format!("软件下载失败：{error}"));
+            show_error_toast(hwnd, format!("下载失败：{error}"));
+        }
+    }
+    invalidate(hwnd);
+}
+
+fn handle_soft_removed(hwnd: HWND, key: &str, result: Result<String, String>) {
+    state::with_state(|state| state.soft.finish(key));
+    match result {
+        Ok(message) => {
+            state::with_state(|state| state.set_status(message.clone()));
+            state::with_state(actions::refresh_soft);
+            logs::info(message.clone());
+            show_toast(hwnd, message);
+        }
+        Err(error) => {
+            state::with_state(|state| state.set_status(format!("卸载失败：{error}")));
+            // 目录没删掉时重新扫描，保持按钮状态与实际目录一致。
+            state::with_state(actions::refresh_soft);
+            logs::warn(format!("卸载失败：{error}"));
+            show_error_toast(hwnd, format!("卸载失败：{error}"));
+        }
+    }
+    invalidate(hwnd);
 }
 
 fn nginx_state_text(state: &state::AppState) -> String {
@@ -1594,7 +1932,7 @@ fn request_exit(hwnd: HWND) {
         )
     };
 
-    if !dialogs::confirm(hwnd, "退出 RT", &text) {
+    if !dialogs::confirm_danger(hwnd, "退出 RT", &text) {
         logs::info("退出 RT：用户取消");
         return;
     }
@@ -2062,7 +2400,7 @@ fn delete_site(hwnd: HWND) {
         );
         return;
     }
-    let confirmed = dialogs::confirm(
+    let confirmed = dialogs::confirm_danger(
         hwnd,
         "删除网站",
         &format!(
@@ -2257,7 +2595,7 @@ fn remove_nginx_selected(hwnd: HWND) {
     let Some(version) = state::with_state(|state| state.selected_nginx().cloned()).flatten() else {
         return;
     };
-    let confirmed = dialogs::confirm(
+    let confirmed = dialogs::confirm_danger(
         hwnd,
         "移除 Nginx 版本登记",
         &format!(
@@ -2429,7 +2767,7 @@ fn remove_selected(hwnd: HWND) {
     let Some(version) = state::with_state(|state| state.selected_php().cloned()).flatten() else {
         return;
     };
-    let confirmed = dialogs::confirm(
+    let confirmed = dialogs::confirm_danger(
         hwnd,
         "移除 PHP 版本登记",
         &format!(
@@ -2584,12 +2922,16 @@ fn drain_tasks(hwnd: HWND) {
             TaskResult::SitesSaved { kind, result } => handle_sites_saved(hwnd, kind, result),
             TaskResult::Environment { mode, outcome } => handle_env_done(hwnd, mode, outcome),
             TaskResult::EnvProgress { name, ok } => {
-                state::with_state(|state| {
-                    state.set_status(format!(
+                state::with_state(|app| {
+                    app.record_env_step(name.clone(), ok);
+                    app.set_status(format!(
                         "正在执行：{name}{}",
                         if ok { "" } else { "（失败）" }
-                    ))
+                    ));
                 });
+            }
+            TaskResult::EnvStage { stage } => {
+                state::with_state(|app| app.advance_env(stage_index(stage)));
             }
             TaskResult::ExitReady { result } => {
                 match result {
@@ -2599,11 +2941,30 @@ fn drain_tasks(hwnd: HWND) {
                 exit_after = true;
             }
             TaskResult::Diagnosis(report) => handle_diagnosis(hwnd, report),
+            TaskResult::SoftProgress {
+                key,
+                received,
+                total,
+            } => {
+                state::with_state(|app| app.soft.update(&key, received, total));
+            }
+            TaskResult::SoftInstalled { key, result } => handle_soft_installed(hwnd, &key, result),
+            TaskResult::SoftRemoved { key, result } => handle_soft_removed(hwnd, &key, result),
         }
     }
     invalidate(hwnd);
     if exit_after {
         finish_exit(hwnd);
+    }
+}
+
+/// 编排阶段序号与进度卡片中的阶段列表一一对应。
+fn stage_index(stage: Stage) -> usize {
+    match stage {
+        Stage::Prepare => 0,
+        Stage::Php => 1,
+        Stage::Sites => 2,
+        Stage::Nginx => 3,
     }
 }
 
@@ -2618,7 +2979,7 @@ fn handle_sites_saved(
             Ok((sites, message)) => {
                 state.sites = sites;
                 state.set_status(message.clone());
-                Ok(())
+                Ok(message)
             }
             Err(error) => {
                 state.set_status(format!("{}失败", kind.title()));
@@ -2627,9 +2988,13 @@ fn handle_sites_saved(
         }
     });
 
-    if let Some(Err(error)) = outcome {
-        logs::warn(format!("{}失败：{error}", kind.title()));
-        dialogs::error(hwnd, &format!("{}失败", kind.title()), &error);
+    match outcome {
+        Some(Ok(message)) => show_toast(hwnd, message),
+        Some(Err(error)) => {
+            logs::warn(format!("{}失败：{error}", kind.title()));
+            dialogs::error(hwnd, &format!("{}失败", kind.title()), &error);
+        }
+        None => {}
     }
 }
 
@@ -2665,7 +3030,7 @@ fn handle_dashboard_action(hwnd: HWND, action: DashboardAction) {
                 "一键重启会先停止 Nginx 与 RT 管理的 PHP 实例，再按「PHP → 网站配置 → Nginx」顺序重新启动。\n{affected_text}\n\n确定继续吗？"
             )
         };
-        if !dialogs::confirm(hwnd, mode.title(), &text) {
+        if !dialogs::confirm_danger(hwnd, mode.title(), &text) {
             return;
         }
     }
@@ -2675,6 +3040,7 @@ fn handle_dashboard_action(hwnd: HWND, action: DashboardAction) {
             return None;
         }
         state.busy = true;
+        state.begin_env(mode);
         state.set_status(format!("正在执行{}…", mode.title()));
         Some(actions::env_plan(state))
     })
@@ -2689,7 +3055,7 @@ fn handle_dashboard_action(hwnd: HWND, action: DashboardAction) {
     invalidate(hwnd);
 }
 
-fn handle_env_done(_hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
+fn handle_env_done(hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
     let succeeded = outcome.succeeded();
     let summary = outcome.summary_text();
     // 状态栏直接显示未完成的步骤名称，用户无需再次操作即可知道失败在哪一步。
@@ -2711,6 +3077,7 @@ fn handle_env_done(_hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
         state.nginx = outcome.nginx.clone();
         actions::save_sites_after_env(state, outcome.sites.clone());
         state.busy = false;
+        state.finish_env();
         if succeeded {
             state.set_status(format!("{}完成", mode.title()));
         } else {
@@ -2720,8 +3087,13 @@ fn handle_env_done(_hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
 
     if succeeded {
         logs::info(format!("{}完成", mode.title()));
+        show_toast(hwnd, format!("{}完成", mode.title()));
     } else {
         logs::warn(format!("{}失败：{summary}", mode.title()));
+        show_error_toast(
+            hwnd,
+            format!("{}失败：{} 未完成", mode.title(), failed_steps),
+        );
     }
 }
 
@@ -2760,8 +3132,9 @@ fn handle_started(
             Ok(instance) => {
                 state.fastcgi.retain(|item| item.version_id != version_id);
                 state.fastcgi.push(instance);
-                state.set_status(format!("{version_name} 已启动"));
-                Ok(())
+                let message = format!("{version_name} 已启动");
+                state.set_status(message.clone());
+                Ok(message)
             }
             Err(error) => {
                 state.set_status(format!("{version_name} 启动失败"));
@@ -2770,8 +3143,10 @@ fn handle_started(
         }
     });
 
-    if let Some(Err(error)) = outcome {
-        dialogs::error(hwnd, "PHP FastCGI 启动失败", &error);
+    match outcome {
+        Some(Ok(message)) => show_toast(hwnd, message),
+        Some(Err(error)) => dialogs::error(hwnd, "PHP FastCGI 启动失败", &error),
+        None => {}
     }
 }
 
@@ -2782,7 +3157,7 @@ fn handle_stopped(hwnd: HWND, version_id: String, result: Result<fastcgi::StopOu
             Ok(_) => {
                 state.fastcgi.retain(|item| item.version_id != version_id);
                 state.set_status("PHP FastCGI 已停止".to_string());
-                Ok(())
+                Ok("PHP FastCGI 已停止".to_string())
             }
             Err(error) => {
                 state.set_status("停止 PHP FastCGI 失败".to_string());
@@ -2791,8 +3166,10 @@ fn handle_stopped(hwnd: HWND, version_id: String, result: Result<fastcgi::StopOu
         }
     });
 
-    if let Some(Err(error)) = outcome {
-        dialogs::error(hwnd, "停止 PHP FastCGI 失败", &error);
+    match outcome {
+        Some(Ok(message)) => show_toast(hwnd, message),
+        Some(Err(error)) => dialogs::error(hwnd, "停止 PHP FastCGI 失败", &error),
+        None => {}
     }
 }
 
@@ -2822,16 +3199,12 @@ fn handle_nginx_detection(hwnd: HWND, directory: PathBuf, detection: NginxDetect
 fn handle_nginx_tested(hwnd: HWND, version_name: String, result: Result<String, String>) {
     state::with_state(|state| state.busy = false);
     match result {
-        Ok(text) => {
+        Ok(_) => {
             state::with_state(|state| {
                 state.set_status(format!("{version_name} 配置测试通过"));
                 logs::info(format!("{version_name} 配置测试通过"));
             });
-            dialogs::info(
-                hwnd,
-                "Nginx 配置测试通过",
-                &format!("{version_name}：\n{text}"),
-            );
+            show_toast(hwnd, format!("{version_name} 配置测试通过"));
         }
         Err(error) => {
             state::with_state(|state| {
@@ -2856,8 +3229,9 @@ fn handle_nginx_started(
             Ok(instance) => {
                 state.nginx = Some(instance);
                 state.selected_nginx = Some(version_id);
-                state.set_status(format!("{version_name} 已启动"));
-                Ok(())
+                let message = format!("{version_name} 已启动");
+                state.set_status(message.clone());
+                Ok(message)
             }
             Err(error) => {
                 state.set_status(format!("{version_name} 启动失败"));
@@ -2866,8 +3240,10 @@ fn handle_nginx_started(
         }
     });
 
-    if let Some(Err(error)) = outcome {
-        dialogs::error(hwnd, "Nginx 启动失败", &error);
+    match outcome {
+        Some(Ok(message)) => show_toast(hwnd, message),
+        Some(Err(error)) => dialogs::error(hwnd, "Nginx 启动失败", &error),
+        None => {}
     }
 }
 
@@ -2884,7 +3260,7 @@ fn handle_nginx_stopped(
                     state.nginx = None;
                 }
                 state.set_status("Nginx 已停止".to_string());
-                Ok(())
+                Ok("Nginx 已停止".to_string())
             }
             Err(error) => {
                 state.set_status("停止 Nginx 失败".to_string());
@@ -2893,17 +3269,19 @@ fn handle_nginx_stopped(
         }
     });
 
-    if let Some(Err(error)) = outcome {
-        dialogs::error(hwnd, "停止 Nginx 失败", &error);
+    match outcome {
+        Some(Ok(message)) => show_toast(hwnd, message),
+        Some(Err(error)) => dialogs::error(hwnd, "停止 Nginx 失败", &error),
+        None => {}
     }
 }
 
 fn handle_nginx_reloaded(hwnd: HWND, version_name: String, result: Result<String, String>) {
     state::with_state(|state| state.busy = false);
     match result {
-        Ok(text) => {
+        Ok(_) => {
             state::with_state(|state| state.set_status(format!("{version_name} 配置已重载")));
-            dialogs::info(hwnd, "Nginx 配置已重载", &text);
+            show_toast(hwnd, format!("{version_name} 配置已重载"));
         }
         Err(error) => {
             state::with_state(|state| state.set_status("重载 Nginx 配置失败"));

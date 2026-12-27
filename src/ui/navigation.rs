@@ -9,7 +9,7 @@ use crate::ui::layout::Layout;
 use crate::ui::theme::Theme;
 use crate::ui::{FontSet, controls, scale};
 
-pub const NAV_ITEM_COUNT: usize = 7;
+pub const NAV_ITEM_COUNT: usize = 8;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavPage {
@@ -19,6 +19,7 @@ pub enum NavPage {
     Nginx,
     Logs,
     Diagnostics,
+    Software,
     Settings,
 }
 
@@ -30,6 +31,7 @@ impl NavPage {
         NavPage::Nginx,
         NavPage::Logs,
         NavPage::Diagnostics,
+        NavPage::Software,
         NavPage::Settings,
     ];
 
@@ -41,6 +43,7 @@ impl NavPage {
             Self::Nginx => "Nginx 管理",
             Self::Logs => "日志中心",
             Self::Diagnostics => "环境诊断",
+            Self::Software => "软件管理",
             Self::Settings => "系统设置",
         }
     }
@@ -53,6 +56,7 @@ impl NavPage {
             Self::Nginx => "登记 Nginx 版本并管理配置文件",
             Self::Logs => "查看 RT 运行日志与网站日志",
             Self::Diagnostics => "检查环境、端口与配置问题",
+            Self::Software => "下载与管理内置的 Nginx、PHP、MySQL 软件包",
             Self::Settings => "调整 RT 的行为与默认项",
         }
     }

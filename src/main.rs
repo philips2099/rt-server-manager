@@ -10,6 +10,7 @@ mod php;
 mod platform;
 mod process;
 mod sites;
+mod soft;
 mod ui;
 
 fn main() {

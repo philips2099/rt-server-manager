@@ -14,6 +14,7 @@ pub mod pages;
 pub mod php_page;
 pub mod settings_page;
 pub mod sites_page;
+pub mod soft_page;
 pub mod theme;
 pub mod tray;
 pub mod window;
@@ -54,7 +55,7 @@ pub struct FontSet {
 }
 
 impl FontSet {
-    fn create(dpi: u32) -> Self {
+    pub(crate) fn create(dpi: u32) -> Self {
         Self {
             brand: create_font(14, FW_SEMIBOLD, dpi),
             nav: create_font(14, FW_NORMAL, dpi),
@@ -67,7 +68,7 @@ impl FontSet {
         }
     }
 
-    fn release(&self) {
+    pub(crate) fn release(&self) {
         for handle in [
             self.brand,
             self.nav,
@@ -158,6 +159,7 @@ pub struct UiRuntime {
     hover_log_action: Option<LogsAction>,
     hover_diagnosis_action: Option<DiagnosisAction>,
     hover_settings_action: Option<SettingsAction>,
+    hover_soft_row: Option<usize>,
     tracking_mouse: bool,
 }
 
@@ -177,6 +179,7 @@ impl UiRuntime {
             hover_log_action: None,
             hover_diagnosis_action: None,
             hover_settings_action: None,
+            hover_soft_row: None,
             tracking_mouse: false,
         }
     }
@@ -247,6 +250,20 @@ impl UiRuntime {
         self.hover_log_action = None;
         self.hover_diagnosis_action = None;
         self.hover_settings_action = None;
+        self.hover_soft_row = None;
+    }
+
+    pub fn hover_soft_row(&self) -> Option<usize> {
+        self.hover_soft_row
+    }
+
+    /// 更新软件管理页列表行的悬停状态，返回是否有变化。
+    pub fn set_soft_hover(&mut self, row: Option<usize>) -> bool {
+        if self.hover_soft_row == row {
+            return false;
+        }
+        self.hover_soft_row = row;
+        true
     }
 
     pub fn hover_settings_action(&self) -> Option<SettingsAction> {

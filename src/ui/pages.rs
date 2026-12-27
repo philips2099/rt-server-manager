@@ -5,6 +5,7 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, HDC,
 };
 
+use crate::app::state::{EnvProgress, TOAST_FADE, ToastKind};
 use crate::backup::BackupEntry;
 use crate::core::config::AppConfig;
 use crate::diagnostics::CheckItem;
@@ -23,6 +24,7 @@ use crate::ui::nginx_page::{self, NginxAction};
 use crate::ui::php_page::{self, PhpAction};
 use crate::ui::settings_page::{self, SettingsAction};
 use crate::ui::sites_page::{self, SiteAction};
+use crate::ui::soft_page;
 use crate::ui::theme::Theme;
 use crate::ui::{FontSet, controls, scale};
 
@@ -40,6 +42,8 @@ pub struct PageContext<'a> {
     pub sites: &'a [Site],
     pub selected_site: Option<&'a str>,
     pub status_message: &'a str,
+    /// 一键启动 / 停止 / 重启的实时进度。
+    pub env_progress: Option<&'a EnvProgress>,
     pub php_load_error: Option<&'a str>,
     pub nginx_load_error: Option<&'a str>,
     pub sites_load_error: Option<&'a str>,
@@ -79,6 +83,9 @@ pub struct PageContext<'a> {
     pub settings_scroll: usize,
     pub settings_backup_dir: &'a str,
     pub hover_settings_action: Option<SettingsAction>,
+    /// 软件管理页只读视图。
+    pub soft: &'a crate::soft::SoftSnapshot<'a>,
+    pub hover_soft_row: Option<usize>,
 }
 
 /// 内容区标题与分隔线以下的可用区域，绘制与命中测试共用。
@@ -150,6 +157,7 @@ pub fn draw(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContext<'_>)
         NavPage::Nginx => draw_nginx(hdc, layout, theme, context),
         NavPage::Logs => draw_logs(hdc, layout, theme, context),
         NavPage::Diagnostics => draw_diagnosis(hdc, layout, theme, context),
+        NavPage::Software => draw_software(hdc, layout, theme, context),
         NavPage::Settings => draw_settings(hdc, layout, theme, context),
     }
 }
@@ -292,7 +300,13 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
     let card_height = scale(dashboard_page::CARDS_HEIGHT, context.dpi);
 
     let has_running = context.nginx.is_some() || !context.fastcgi.is_empty();
-    let controls_view = dashboard_page::build(body, context.dpi, context.busy, has_running);
+    let controls_view = dashboard_page::build(
+        body,
+        context.dpi,
+        context.busy,
+        has_running,
+        context.env_progress,
+    );
     dashboard_page::draw(
         hdc,
         &controls_view,
@@ -430,6 +444,19 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
     }
 }
 
+fn draw_software(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContext<'_>) {
+    let view = soft_page::build(layout, context.dpi, context.soft);
+    soft_page::draw(
+        hdc,
+        &view,
+        theme,
+        &context.fonts,
+        context.dpi,
+        context.soft,
+        context.hover_soft_row,
+    );
+}
+
 fn draw_settings(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContext<'_>) {
     let os_rows = crate::platform::system_info::rows();
     let data = settings_page::SettingsPageData {
@@ -528,6 +555,87 @@ fn draw_kv_rows(
             DT_RIGHT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
     }
+}
+
+/// 页面右下角的轻提示：普通成功结果不再打断操作。
+pub fn draw_toast(
+    hdc: HDC,
+    layout: &Layout,
+    theme: &Theme,
+    fonts: &FontSet,
+    dpi: u32,
+    toast: &crate::app::state::Toast,
+) {
+    let remaining = toast
+        .expires
+        .saturating_duration_since(std::time::Instant::now());
+    if remaining.is_zero() {
+        return;
+    }
+    // 淡入 160 ms、淡出 420 ms；GDI 无 alpha，用与页面底色的混合比例模拟。
+    let fade_in = (toast.shown.elapsed().as_secs_f32() / 0.16).clamp(0.0, 1.0);
+    let fade_out = if remaining < TOAST_FADE {
+        remaining.as_secs_f32() / TOAST_FADE.as_secs_f32()
+    } else {
+        1.0
+    };
+    let ratio = fade_in.min(fade_out).clamp(0.0, 1.0);
+    if ratio <= 0.0 {
+        return;
+    }
+
+    let padding = scale(14, dpi);
+    let height = scale(34, dpi);
+    let dot = scale(8, dpi);
+    let (text_width, _) = controls::text_size(hdc, &toast.message, fonts.small());
+    let margin = scale(18, dpi);
+    let max_width = (layout.content.right - layout.content.left) - margin * 2;
+    let width = (text_width + padding * 2 + dot + scale(8, dpi)).min(max_width.max(0));
+    if width <= padding || max_width <= 0 {
+        return;
+    }
+    let right = layout.content.right - margin;
+    let bottom = layout.status.top - margin;
+    let area = controls::rect(right - width, bottom - height, right, bottom);
+
+    let backdrop = theme.content_bg;
+    let fill = crate::ui::theme::mix(backdrop, theme.card_bg, ratio);
+    let border = crate::ui::theme::mix(backdrop, theme.card_border, ratio);
+    let text_color = crate::ui::theme::mix(backdrop, theme.text_primary, ratio);
+    let accent_base = match toast.kind {
+        ToastKind::Error => theme.danger,
+        ToastKind::Success => theme.success,
+    };
+    let accent = crate::ui::theme::mix(backdrop, accent_base, ratio);
+
+    let radius = scale(8, dpi);
+    controls::fill_round_rect(hdc, &area, radius, fill);
+    controls::stroke_round_rect(hdc, &area, radius, border, 1);
+    let dot_top = (area.top + area.bottom - dot) / 2;
+    controls::fill_ellipse(
+        hdc,
+        &controls::rect(
+            area.left + padding,
+            dot_top,
+            area.left + padding + dot,
+            dot_top + dot,
+        ),
+        accent,
+    );
+    let text_area = RECT {
+        left: area.left + padding + dot + scale(8, dpi),
+        top: area.top,
+        right: area.right - padding,
+        bottom: area.bottom,
+    };
+    controls::draw_text(
+        hdc,
+        &toast.message,
+        text_area,
+        fonts.small(),
+        text_color,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+    );
 }
 
 pub fn theme_label(theme: &str) -> String {

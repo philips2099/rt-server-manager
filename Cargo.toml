@@ -1,8 +1,8 @@
 [package]
 name = "rt-server-manager"
-version = "1.1.10"
+version = "1.2.0"
 edition = "2024"
-description = "RT Server Manager 1.1.10 - Windows 本地 PHP + Nginx 环境管理工具（By philips2099）"
+description = "RT Server Manager 1.2.0 - Windows 本地 PHP + Nginx 环境管理工具（By philips2099）"
 publish = false
 
 [[bin]]
@@ -15,7 +15,9 @@ serde_json = "1.0.157"
 windows-sys = { version = "0.101.0", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
     "Win32_NetworkManagement_IpHelper",
+    "Win32_Networking_WinHttp",
     "Win32_Security",
     "Win32_System_Com",
     "Win32_System_DataExchange",
@@ -33,6 +35,7 @@ windows-sys = { version = "0.101.0", features = [
     "Win32_UI_Shell_Common",
     "Win32_UI_WindowsAndMessaging",
 ] }
+zip = { version = "2", default-features = false, features = ["deflate"] }
 
 [profile.release]
 opt-level = "s"

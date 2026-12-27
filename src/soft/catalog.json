@@ -1,0 +1,230 @@
+[
+    {
+        "cat_name": "Nginx",
+        "cat_dir": "nginx",
+        "items": [
+            {
+                "name": "nginx1.30.9",
+                "desc": "Nginx Windows 稳定版,免安装 zip",
+                "url": "https://nginx.org/download/nginx-1.30.9.zip"
+            },
+            {
+                "name": "nginx1.28.3",
+                "desc": "Nginx Windows 历史稳定版",
+                "url": "https://nginx.org/download/nginx-1.28.3.zip"
+            },
+            {
+                "name": "nginx1.26.3",
+                "desc": "Nginx Windows 历史稳定版",
+                "url": "https://nginx.org/download/nginx-1.26.3.zip"
+            },
+            {
+                "name": "nginx1.24.0",
+                "desc": "Nginx Windows 历史稳定版",
+                "url": "https://nginx.org/download/nginx-1.24.0.zip"
+            },
+            {
+                "name": "nginx1.18.0",
+                "desc": "Nginx Windows 老稳定版",
+                "url": "https://nginx.org/download/nginx-1.18.0.zip"
+            }
+        ]
+    },
+    {
+        "cat_name": "PHP",
+        "cat_dir": "php",
+        "items": [
+            {
+                "name": "php8.6",
+                "desc": "PHP 8.6,非线程安全 x64,适合 FastCGI",
+                "url": "https://downloads.php.net/~windows/releases/latest/php-8.6-nts-Win32-vs18-x64-latest.zip"
+            },
+            {
+                "name": "php8.5",
+                "desc": "PHP 8.5,非线程安全 x64",
+                "url": "https://downloads.php.net/~windows/releases/latest/php-8.5-nts-Win32-vs17-x64-latest.zip"
+            },
+            {
+                "name": "php8.4",
+                "desc": "PHP 8.4,非线程安全 x64",
+                "url": "https://downloads.php.net/~windows/releases/latest/php-8.4-nts-Win32-vs17-x64-latest.zip"
+            },
+            {
+                "name": "php8.3",
+                "desc": "PHP 8.3,非线程安全 x64",
+                "url": "https://downloads.php.net/~windows/releases/latest/php-8.3-nts-Win32-vs16-x64-latest.zip"
+            },
+            {
+                "name": "php7.4.33",
+                "desc": "PHP 7.4 最后版本,legacy",
+                "url": "https://downloads.php.net/~windows/releases/php-7.4.33-nts-Win32-vc15-x64.zip"
+            }
+        ]
+    },
+    {
+        "cat_name": "MySQL",
+        "cat_dir": "mysql",
+        "items": [
+            {
+                "name": "mysql26.10.0.1",
+                "desc": "MySQL Innovation 版,Windows x64 zip 免安装",
+                "url": "https://cdn.mysql.com/Downloads/MySQL-26.10/mysql-26.10.0.1-winx64.zip"
+            },
+            {
+                "name": "mysql9.7.4",
+                "desc": "MySQL 9.7 LTS 长期支持版,Windows x64 zip",
+                "url": "https://cdn.mysql.com/Downloads/MySQL-9.7/mysql-9.7.4-winx64.zip"
+            },
+            {
+                "name": "mysql8.4.13.1",
+                "desc": "MySQL 8.4 LTS,Windows x64 zip 免安装",
+                "url": "https://cdn.mysql.com/Downloads/MySQL-8.4/mysql-8.4.13.1-winx64.zip"
+            },
+            {
+                "name": "mysql8.0.33",
+                "desc": "MySQL8.0.33 Windows x64 zip 免安装",
+                "url": "https://cdn.mysql.com/archives/mysql-8.0/mysql-8.0.33-winx64.zip"
+            },
+            {
+                "name": "mysql8.0.28",
+                "desc": "MySQL8.0.28 Windows x64 zip 免安装",
+                "url": "https://cdn.mysql.com/archives/mysql-8.0/mysql-8.0.28-winx64.zip"
+            },
+            {
+                "name": "mysql5.7.43",
+                "desc": "MySQL5.7.43 最后维护版 Windows x64 zip",
+                "url": "https://cdn.mysql.com/archives/mysql-5.7/mysql-5.7.43-winx64.zip"
+            },
+            {
+                "name": "mysql5.6.48",
+                "desc": "MySQL5.6.48 Windows x64 zip 归档版",
+                "url": "https://cdn.mysql.com/archives/mysql-5.6/mysql-5.6.48-winx64.zip"
+            },
+            {
+                "name": "mysql5.5.62",
+                "desc": "MySQL5.5.62 Windows x64 zip 老版本",
+                "url": "https://cdn.mysql.com/archives/mysql-5.5/mysql-5.5.62-winx64.zip"
+            }
+        ]
+    },
+    {
+        "cat_name": "Redis",
+        "cat_dir": "redis",
+        "items": [
+            {
+                "name": "redis8.4.0",
+                "desc": "Redis 社区 Windows x64 带服务支持 zip",
+                "url": "https://github.com/redis-windows/redis-windows/releases/download/8.4.0/Redis-8.4.0-Windows-x64-msys2-with-Service.zip"
+            },
+            {
+                "name": "redis7.4.0",
+                "desc": "Redis 7.4.0 Windows x64 社区版",
+                "url": "https://github.com/redis-windows/redis-windows/releases/download/7.4.0/Redis-7.4.0-Windows-x64-msys2-with-Service.zip"
+            }
+        ]
+    },
+    {
+        "cat_name": "MongoDB",
+        "cat_dir": "mongodb",
+        "items": [
+            {
+                "name": "mongodb8.2.12",
+                "desc": "MongoDB 社区版 Windows x64 zip",
+                "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-8.2.12.zip"
+            },
+            {
+                "name": "mongodb7.0.50",
+                "desc": "MongoDB 7.0 社区版 Windows x64 zip",
+                "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-7.0.50.zip"
+            },
+            {
+                "name": "mongodb6.0.30",
+                "desc": "MongoDB 6.0 社区版 Windows x64 zip",
+                "url": "https://fastdl.mongodb.org/windows/mongodb-windows-x86_64-6.0.30.zip"
+            }
+        ]
+    },
+    {
+        "cat_name": "Elasticsearch",
+        "cat_dir": "es",
+        "items": [
+            {
+                "name": "elasticsearch9.6.0",
+                "desc": "Elasticsearch 官方 Windows x64 zip",
+                "url": "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-9.6.0-windows-x86_64.zip"
+            },
+            {
+                "name": "elasticsearch8.19.27",
+                "desc": "Elasticsearch 8.x 稳定版 Windows x64 zip",
+                "url": "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-8.19.27-windows-x86_64.zip"
+            },
+            {
+                "name": "elasticsearch7.17.29",
+                "desc": "Elasticsearch 7.x 长期版 Windows x64 zip",
+                "url": "https://artifacts.elastic.co/downloads/elasticsearch/elasticsearch-7.17.29-windows-x86_64.zip"
+            }
+        ]
+    },
+    {
+        "cat_name": "工具类",
+        "cat_dir": "tools",
+        "items": [
+            {
+                "name": "phpmyadmin5.2.3",
+                "desc": "phpMyAdmin 网页MySQL管理,全语言包,需要PHP环境",
+                "url": "https://files.phpmyadmin.net/phpMyAdmin/5.2.3/phpMyAdmin-5.2.3-all-languages.zip"
+            },
+            {
+                "name": "phpmyadmin4.9.11",
+                "desc": "phpMyAdmin 4.9.11,兼容低版本PHP/MySQL",
+                "url": "https://files.phpmyadmin.net/phpMyAdmin/4.9.11/phpMyAdmin-4.9.11-all-languages.zip"
+            },
+			{
+                "name": "node26.15.0",
+                "desc": "Node.js Windows x64 二进制zip,免安装",
+                "url": "https://nodejs.org/dist/v26.15.0/node-v26.15.0-win-x64.zip"
+            },
+            {
+                "name": "heidisql12.23",
+                "desc": "轻量数据库客户端,支持MySQL、PostgreSQL等,便携版",
+                "url": "https://www.heidisql.com/downloads/releases/HeidiSQL_12.23_Portable.zip"
+            },
+            {
+                "name": "dbeaver26.3.1",
+                "desc": "通用数据库管理工具,社区版zip免安装",
+                "url": "https://dbeaver.io/files/26.3.1/dbeaver-ce-26.3.1-win32.win32.x86_64.zip"
+            },
+            {
+                "name": "winscp6.7",
+                "desc": "WinSCP FTP/SFTP/SCP 客户端,官方便携zip",
+                "url": "https://winscp.net/download/WinSCP-6.7-Portable.zip"
+            },
+            {
+                "name": "windterm2.7.0",
+                "desc": "WindTerm SSH+SFTP终端,免费商用,解压即用zip",
+                "url": "https://github.com/kingToolbox/WindTerm/releases/download/v2.7.0/WindTerm_2.7.0_Windows_Portable_x86_64.zip"
+            },
+            {
+                "name": "tabby1.0.238",
+                "desc": "Tabby 现代SSH终端,可扩展,便携zip包",
+                "url": "https://github.com/Eugeny/tabby/releases/download/v1.0.238/tabby-1.0.238-portable-x64.zip"
+            },
+            {
+                "name": "git2.56.1",
+                "desc": "Git for Windows 便携版,解压即用",
+                "url": "https://github.com/git-for-windows/git/releases/download/v2.56.1.windows.2/MinGit-2.56.1.2-64-bit.zip"
+            },
+            
+            {
+                "name": "sysinternals",
+                "desc": "微软系统调试套件,进程、端口、文件句柄排查",
+                "url": "https://live.sysinternals.com/files/SysinternalsSuite.zip"
+            },
+            {
+                "name": "filezilla3.72.1",
+                "desc": "FileZilla FTP/FTPS/SFTP客户端,官方zip包",
+                "url": "https://download.filezilla-project.org/client/FileZilla_3.72.1_win64.zip"
+            }
+        ]
+    }
+]

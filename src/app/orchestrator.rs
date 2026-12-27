@@ -84,6 +84,15 @@ impl EnvOutcome {
     }
 }
 
+/// 编排阶段：界面用它显示「准备 → PHP → 网站配置 → Nginx」的实时进度。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stage {
+    Prepare,
+    Php,
+    Sites,
+    Nginx,
+}
+
 /// 具体进程操作，生产实现调用 PHP / Nginx 运行时，测试实现记录调用顺序。
 pub trait EnvActions {
     /// 结束系统中所有 Nginx / PHP 进程，返回可写入日志的摘要。
@@ -117,6 +126,9 @@ pub trait EnvActions {
 
     /// 每个步骤完成时回调，用于向界面实时推送进度；默认不做任何事。
     fn progress(&mut self, _step: &Step) {}
+
+    /// 进入新阶段时回调，界面据此高亮当前阶段。
+    fn stage(&mut self, _stage: Stage) {}
 }
 
 /// 记录一个步骤并实时上报进度。
@@ -132,6 +144,7 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
     let mut steps = Vec::new();
     let mut sites = plan.sites.clone();
 
+    actions.stage(Stage::Prepare);
     let Some(nginx_version) = plan.nginx_version.clone() else {
         push_step(
             &mut steps,
@@ -180,6 +193,7 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
     }
 
     // 各版本 FastCGI 互不依赖：并行启动，总耗时从「各版本之和」降为「最慢的一个」。
+    actions.stage(Stage::Php);
     let results = actions.start_php_many(&plan.php_versions);
     let mut fastcgi: Vec<FastCgiInstance> = Vec::new();
     let mut started: Vec<FastCgiInstance> = Vec::new();
@@ -220,6 +234,7 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
     }
     fastcgi.extend(started);
 
+    actions.stage(Stage::Sites);
     for site in plan.sites.iter().filter(|site| site.enabled) {
         let php_port = site.php_version_id.as_deref().and_then(|id| {
             fastcgi
@@ -281,6 +296,7 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
         }
     }
 
+    actions.stage(Stage::Nginx);
     match actions.start_nginx(&nginx_version) {
         Ok(instance) => {
             push_step(
@@ -323,6 +339,7 @@ pub fn start_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
 pub fn stop_all(plan: &EnvPlan, actions: &mut dyn EnvActions) -> EnvOutcome {
     let mut steps = Vec::new();
 
+    actions.stage(Stage::Prepare);
     match actions.kill_all_services() {
         Ok(detail) => push_step(
             &mut steps,
@@ -508,6 +525,7 @@ mod tests {
         fail_stop_php: Option<String>,
         next_pid: u32,
         progress_count: usize,
+        stages: Vec<Stage>,
     }
 
     impl FakeActions {
@@ -572,6 +590,10 @@ mod tests {
 
         fn progress(&mut self, _step: &Step) {
             self.progress_count += 1;
+        }
+
+        fn stage(&mut self, stage: Stage) {
+            self.stages.push(stage);
         }
     }
 
@@ -690,6 +712,23 @@ mod tests {
         let mut actions = FakeActions::new();
         let outcome = start_all(&plan(), &mut actions);
         assert_eq!(actions.progress_count, outcome.steps.len());
+    }
+
+    #[test]
+    fn start_reports_stages_in_order() {
+        let mut actions = FakeActions::new();
+        start_all(&plan(), &mut actions);
+        assert_eq!(
+            actions.stages,
+            vec![Stage::Prepare, Stage::Php, Stage::Sites, Stage::Nginx]
+        );
+    }
+
+    #[test]
+    fn stop_reports_only_prepare_stage() {
+        let mut actions = FakeActions::new();
+        stop_all(&plan(), &mut actions);
+        assert_eq!(actions.stages, vec![Stage::Prepare]);
     }
 
     #[test]

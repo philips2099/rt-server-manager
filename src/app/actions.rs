@@ -818,6 +818,14 @@ pub fn refresh_backups(state: &mut AppState) {
     }
 }
 
+/// 重新扫描软件管理页的本地安装状态（只读目录，不修改文件）。
+pub fn refresh_soft(state: &mut AppState) {
+    state.soft.installed = crate::soft::scan_installed(state.paths.base_dir());
+    if state.soft.category >= crate::soft::categories().len() {
+        state.soft.category = 0;
+    }
+}
+
 /// 创建手动备份。
 pub fn create_backup(state: &mut AppState) -> Result<String, String> {
     let sources = backup_sources(state);

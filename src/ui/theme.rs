@@ -6,6 +6,19 @@ pub const fn rgb(red: u32, green: u32, blue: u32) -> COLORREF {
     red | (green << 8) | (blue << 16)
 }
 
+/// 在两个颜色之间线性插值：`ratio` 为 0 时取 `from`，为 1 时取 `to`。
+///
+/// 用于页面内提示的淡入淡出：GDI 不支持真正的 alpha，按比例混入背景色得到同等的视觉效果。
+pub fn mix(from: COLORREF, to: COLORREF, ratio: f32) -> COLORREF {
+    let ratio = ratio.clamp(0.0, 1.0);
+    let channel = |shift: u32| {
+        let a = ((from >> shift) & 0xFF) as f32;
+        let b = ((to >> shift) & 0xFF) as f32;
+        (a + (b - a) * ratio).round().clamp(0.0, 255.0) as u32
+    };
+    channel(0) | (channel(8) << 8) | (channel(16) << 16)
+}
+
 pub struct Theme {
     pub window_bg: COLORREF,
     pub nav_bg: COLORREF,
@@ -74,5 +87,23 @@ impl Theme {
     /// 第一阶段只提供浅色主题；`dark` 等配置值在界面主题实现前按浅色渲染。
     pub fn for_config(_theme_name: &str) -> Self {
         Self::light()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mix_returns_endpoints_and_midpoint() {
+        assert_eq!(mix(rgb(0, 0, 0), rgb(255, 255, 255), 0.0), rgb(0, 0, 0));
+        assert_eq!(
+            mix(rgb(0, 0, 0), rgb(255, 255, 255), 1.0),
+            rgb(255, 255, 255)
+        );
+        assert_eq!(mix(rgb(0, 0, 0), rgb(200, 100, 50), 0.5), rgb(100, 50, 25));
+        // 超出范围的比例被截断，不会产生无效颜色。
+        assert_eq!(mix(rgb(10, 10, 10), rgb(20, 20, 20), 2.0), rgb(20, 20, 20));
+        assert_eq!(mix(rgb(10, 10, 10), rgb(20, 20, 20), -1.0), rgb(10, 10, 10));
     }
 }

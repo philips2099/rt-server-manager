@@ -8,7 +8,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
 
-use crate::app::orchestrator::{self as env_orchestrator, EnvActions, EnvOutcome, EnvPlan, Step};
+use crate::app::orchestrator::{
+    self as env_orchestrator, EnvActions, EnvOutcome, EnvPlan, Stage, Step,
+};
 use crate::diagnostics::{self, DiagnosticsInput, Report, Scope};
 
 use crate::nginx::detector::{self as nginx_detector, NginxDetection};
@@ -104,11 +106,31 @@ pub enum TaskResult {
         name: String,
         ok: bool,
     },
+    /// 统一服务控制进入新阶段（准备 / PHP / 网站配置 / Nginx）。
+    EnvStage {
+        stage: Stage,
+    },
     /// 退出流程：后台停止服务结束，UI 线程据此关闭窗口。
     ExitReady {
         result: Result<String, String>,
     },
     Diagnosis(Report),
+    /// 软件管理：下载进度（字节）。
+    SoftProgress {
+        key: String,
+        received: u64,
+        total: u64,
+    },
+    /// 软件管理：下载并解压结束。
+    SoftInstalled {
+        key: String,
+        result: Result<String, String>,
+    },
+    /// 软件管理：卸载（删除安装目录）结束。
+    SoftRemoved {
+        key: String,
+        result: Result<String, String>,
+    },
 }
 
 /// 统一服务控制的三种操作。
@@ -400,6 +422,10 @@ impl EnvActions for RealActions {
             },
         );
     }
+
+    fn stage(&mut self, stage: Stage) {
+        post(self.hwnd, TaskResult::EnvStage { stage });
+    }
 }
 
 /// 统一服务控制：在工作线程串行执行编排，结果回传 UI 线程。
@@ -539,5 +565,93 @@ pub fn spawn_site_job(hwnd: HWND, job: SiteJob) {
         })();
 
         post(hwnd_value as HWND, TaskResult::SitesSaved { kind, result });
+    });
+}
+
+/// 软件下载任务参数：下载到 `tmp` 后解压，并自动清理压缩包。
+pub struct SoftJob {
+    pub key: String,
+    pub display: String,
+    pub name: String,
+    pub cat_dir: String,
+    pub url: String,
+    pub base: PathBuf,
+}
+
+/// 下载并安装一个软件条目；下载不可中途取消，进度实时上报。
+pub fn spawn_soft_download(hwnd: HWND, job: SoftJob) {
+    let hwnd_value = hwnd as isize;
+    thread::spawn(move || {
+        let key = job.key.clone();
+        let result = download_and_install(hwnd_value as HWND, &job);
+        post(
+            hwnd_value as HWND,
+            TaskResult::SoftInstalled { key, result },
+        );
+    });
+}
+
+fn download_and_install(hwnd: HWND, job: &SoftJob) -> Result<String, String> {
+    let tmp = job.base.join("tmp");
+    std::fs::create_dir_all(&tmp)
+        .map_err(|error| format!("无法创建目录 {}：{error}", tmp.display()))?;
+
+    let archive = tmp.join(crate::soft::download::zip_file_name(&job.url, &job.name));
+    let key = job.key.clone();
+    let mut last_report = Instant::now();
+    let downloaded = crate::soft::download::fetch(&job.url, &archive, &mut |received, total| {
+        // 首次、每 120 ms 以及下载完成时上报，保证进度条与「正在解压」状态及时显示。
+        let complete = total > 0 && received >= total;
+        if last_report.elapsed() >= Duration::from_millis(120) || complete {
+            last_report = Instant::now();
+            post(
+                hwnd,
+                TaskResult::SoftProgress {
+                    key: key.clone(),
+                    received,
+                    total,
+                },
+            );
+        }
+    });
+    let size = match downloaded {
+        Ok(size) => size,
+        Err(error) => {
+            let _ = std::fs::remove_file(&archive);
+            return Err(error);
+        }
+    };
+    // 服务器未提供 Content-Length 时，用已下载字节补齐总长度，界面进入「正在解压」状态。
+    post(
+        hwnd,
+        TaskResult::SoftProgress {
+            key: key.clone(),
+            received: size,
+            total: size,
+        },
+    );
+
+    let installed =
+        crate::soft::install::extract(&archive, &job.base.join(&job.cat_dir), &job.name);
+    // 无论解压成功与否都清理下载的压缩包。
+    let _ = std::fs::remove_file(&archive);
+    let installed = installed?;
+    Ok(format!("{} 已安装到 {}", job.display, installed.display()))
+}
+
+/// 卸载软件：删除安装目录。调用方需先完成「版本未运行 + 移除 RT 登记」校验。
+pub fn spawn_soft_remove(hwnd: HWND, key: String, display: String, dir: PathBuf) {
+    let hwnd_value = hwnd as isize;
+    thread::spawn(move || {
+        let result = if !dir.is_dir() {
+            Ok(format!("{display} 目录已不存在"))
+        } else {
+            std::fs::remove_dir_all(&dir)
+                .map(|_| format!("已卸载 {display}"))
+                .map_err(|error| {
+                    format!("无法删除 {}（可能有进程正在使用）：{error}", dir.display())
+                })
+        };
+        post(hwnd_value as HWND, TaskResult::SoftRemoved { key, result });
     });
 }

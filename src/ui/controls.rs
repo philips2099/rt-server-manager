@@ -1,4 +1,9 @@
-//! GDI 绘制基础封装。所有资源在函数内创建并释放，调用方只关心颜色和矩形。
+﻿//! GDI 绘制基础封装。所有资源在函数内创建并释放，调用方只关心颜色和矩形。
+//!
+//! 圆角矩形与圆点使用 GDI+ 抗锯齿绘制；GDI+ 不可用时退回 GDI 绘制。
+
+use std::ptr;
+use std::sync::OnceLock;
 
 use windows_sys::Win32::Foundation::{COLORREF, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
@@ -6,6 +11,13 @@ use windows_sys::Win32::Graphics::Gdi::{
     DT_NOPREFIX, DT_SINGLELINE, DeleteDC, DeleteObject, DrawTextW, Ellipse, FillRect,
     GetStockObject, HDC, HFONT, HGDIOBJ, LineTo, MoveToEx, NULL_BRUSH, NULL_PEN, PS_SOLID, Polygon,
     RoundRect, SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+};
+use windows_sys::Win32::Graphics::GdiPlus::{
+    FillModeAlternate, GdipAddPathArc, GdipAddPathRectangle, GdipClosePathFigure,
+    GdipCreateFromHDC, GdipCreatePath, GdipCreatePen1, GdipCreateSolidFill, GdipDeleteBrush,
+    GdipDeleteGraphics, GdipDeletePath, GdipDeletePen, GdipDrawPath, GdipFillPath,
+    GdipSetPixelOffsetMode, GdipSetSmoothingMode, GdiplusStartup, GdiplusStartupInput, GpBrush,
+    GpGraphics, GpPath, GpPen, GpSolidFill, PixelOffsetModeHalf, SmoothingModeAntiAlias, UnitPixel,
 };
 
 use crate::platform::wide;
@@ -16,6 +28,66 @@ pub fn rect(left: i32, top: i32, right: i32, bottom: i32) -> RECT {
         top,
         right,
         bottom,
+    }
+}
+
+/// GDI+ 在首次绘制圆角时初始化一次；失败后一直走 GDI 回退路径。
+fn gdiplus_ready() -> bool {
+    static READY: OnceLock<bool> = OnceLock::new();
+    *READY.get_or_init(|| unsafe {
+        let input = GdiplusStartupInput {
+            GdiplusVersion: 1,
+            DebugEventCallback: 0,
+            SuppressBackgroundThread: 0,
+            SuppressExternalCodecs: 0,
+        };
+        let mut token: usize = 0;
+        GdiplusStartup(&mut token, &input, ptr::null_mut()) == 0
+    })
+}
+
+/// COLORREF（0x00BBGGRR）转 GDI+ 的 ARGB（0xAARRGGBB）。
+fn to_argb(color: COLORREF) -> u32 {
+    let red = color & 0xFF;
+    let green = (color >> 8) & 0xFF;
+    let blue = (color >> 16) & 0xFF;
+    0xFF00_0000 | (red << 16) | (green << 8) | blue
+}
+
+/// 构造圆角矩形路径。`inset` 用于描边：1 像素线内缩 0.5 像素后仍然清晰。
+fn round_path(area: &RECT, radius: i32, inset: f32) -> Option<*mut GpPath> {
+    if !gdiplus_ready() {
+        return None;
+    }
+    let left = area.left as f32 + inset;
+    let top = area.top as f32 + inset;
+    let width = (area.right - area.left) as f32 - inset * 2.0;
+    let height = (area.bottom - area.top) as f32 - inset * 2.0;
+    if width <= 0.0 || height <= 0.0 {
+        return None;
+    }
+    let radius = (radius.max(0) as f32).min(width.min(height) / 2.0);
+
+    unsafe {
+        let mut path: *mut GpPath = ptr::null_mut();
+        if GdipCreatePath(FillModeAlternate, &mut path) != 0 || path.is_null() {
+            return None;
+        }
+        let added = if radius <= 0.0 {
+            GdipAddPathRectangle(path, left, top, width, height) == 0
+        } else {
+            let d = radius * 2.0;
+            GdipAddPathArc(path, left, top, d, d, 180.0, 90.0) == 0
+                && GdipAddPathArc(path, left + width - d, top, d, d, 270.0, 90.0) == 0
+                && GdipAddPathArc(path, left + width - d, top + height - d, d, d, 0.0, 90.0) == 0
+                && GdipAddPathArc(path, left, top + height - d, d, d, 90.0, 90.0) == 0
+                && GdipClosePathFigure(path) == 0
+        };
+        if !added {
+            GdipDeletePath(path);
+            return None;
+        }
+        Some(path)
     }
 }
 
@@ -30,10 +102,30 @@ pub fn fill_rect(hdc: HDC, area: &RECT, color: COLORREF) {
     }
 }
 
+/// 实心圆角矩形：优先 GDI+ 抗锯齿，边缘过渡平滑。
 pub fn fill_round_rect(hdc: HDC, area: &RECT, radius: i32, color: COLORREF) {
     if area.right <= area.left || area.bottom <= area.top {
         return;
     }
+    if let Some(path) = round_path(area, radius, 0.0) {
+        unsafe {
+            let mut graphics: *mut GpGraphics = ptr::null_mut();
+            if GdipCreateFromHDC(hdc, &mut graphics) == 0 && !graphics.is_null() {
+                GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+                GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
+                let mut brush: *mut GpSolidFill = ptr::null_mut();
+                if GdipCreateSolidFill(to_argb(color), &mut brush) == 0 && !brush.is_null() {
+                    GdipFillPath(graphics, brush as *mut GpBrush, path);
+                    GdipDeleteBrush(brush as *mut GpBrush);
+                }
+                GdipDeleteGraphics(graphics);
+                GdipDeletePath(path);
+                return;
+            }
+            GdipDeletePath(path);
+        }
+    }
+
     unsafe {
         let brush = CreateSolidBrush(color);
         let pen = GetStockObject(NULL_PEN);
@@ -54,12 +146,35 @@ pub fn fill_round_rect(hdc: HDC, area: &RECT, radius: i32, color: COLORREF) {
     }
 }
 
+/// 圆角矩形描边：同样使用抗锯齿路径，线宽居中并按半线宽内缩。
 pub fn stroke_round_rect(hdc: HDC, area: &RECT, radius: i32, color: COLORREF, width: i32) {
     if area.right <= area.left || area.bottom <= area.top {
         return;
     }
+    let width = width.max(1);
+    if let Some(path) = round_path(area, radius, width as f32 / 2.0) {
+        unsafe {
+            let mut graphics: *mut GpGraphics = ptr::null_mut();
+            if GdipCreateFromHDC(hdc, &mut graphics) == 0 && !graphics.is_null() {
+                GdipSetSmoothingMode(graphics, SmoothingModeAntiAlias);
+                GdipSetPixelOffsetMode(graphics, PixelOffsetModeHalf);
+                let mut pen: *mut GpPen = ptr::null_mut();
+                if GdipCreatePen1(to_argb(color), width as f32, UnitPixel, &mut pen) == 0
+                    && !pen.is_null()
+                {
+                    GdipDrawPath(graphics, pen, path);
+                    GdipDeletePen(pen);
+                }
+                GdipDeleteGraphics(graphics);
+                GdipDeletePath(path);
+                return;
+            }
+            GdipDeletePath(path);
+        }
+    }
+
     unsafe {
-        let pen = CreatePen(PS_SOLID, width.max(1), color);
+        let pen = CreatePen(PS_SOLID, width, color);
         let brush = GetStockObject(NULL_BRUSH);
         let old_brush = SelectObject(hdc, brush);
         let old_pen = SelectObject(hdc, pen as HGDIOBJ);

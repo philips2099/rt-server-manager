@@ -97,6 +97,13 @@ pub fn run() -> AppResult<()> {
 
     app_state.selected_site = app_state.sites.first().map(|site| site.id.clone());
 
+    // 软件管理页的本地安装检测只扫描分类目录，不修改任何文件。
+    app_state.soft.installed = crate::soft::scan_installed(app_state.paths.base_dir());
+    logs::info(format!(
+        "软件管理：检测到 {} 个已安装条目",
+        app_state.soft.installed.len()
+    ));
+
     startup_preflight(&mut app_state);
 
     state::init_global(app_state)?;
