@@ -1,15 +1,30 @@
 //! 配置写入前的自动备份：把原文件复制到 config/backup，并限制每个标签的备份数量。
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::core::error::{AppError, AppResult};
 
 /// 同一标签保留的自动备份上限（RT_PROJECT_SPEC.md 建议 10～20 份）。
 pub const MAX_BACKUPS_PER_TAG: usize = 20;
 
+/// 是否允许自动备份，由系统设置「修改前自动备份」控制。
+static ENABLED: AtomicBool = AtomicBool::new(true);
+
+/// 设置是否启用自动备份（关闭时所有备份调用直接跳过）。
+pub fn set_enabled(enabled: bool) {
+    ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn enabled() -> bool {
+    ENABLED.load(Ordering::Relaxed)
+}
+
 /// 备份单个文件。文件不存在时返回 `Ok(None)`，不视为错误。
+///
+/// 系统设置关闭「修改前自动备份」时同样返回 `Ok(None)`，不产生任何文件。
 pub fn backup_file(path: &Path, backup_dir: &Path, tag: &str) -> AppResult<Option<PathBuf>> {
-    if !path.exists() {
+    if !path.exists() || !enabled() {
         return Ok(None);
     }
 

@@ -31,6 +31,8 @@ pub fn run() -> AppResult<()> {
     }
 
     let mut app_state = AppState::new(paths, config, outcome);
+    crate::core::backup::set_enabled(app_state.config.auto_backup);
+    platform::autostart::sync(app_state.config.auto_start);
     match php::config::load(&app_state.paths.php_versions_file()) {
         Ok(file) => {
             logs::info(format!("已加载 PHP 版本登记：{} 个", file.versions.len()));
@@ -42,28 +44,13 @@ pub fn run() -> AppResult<()> {
         }
     }
 
-    // 列表顺序：默认版本置顶，其余按版本号从新到旧。
-    crate::php::model::sort_versions(
-        &mut app_state.php_versions,
-        app_state.config.default_php_version_id.as_deref(),
-    );
+    // 列表顺序：PHP 仅按版本号从新到旧（启动版本由网站绑定决定，没有默认版本）。
+    crate::php::model::sort_versions(&mut app_state.php_versions, None);
 
     app_state.selected_php = app_state
-        .config
-        .default_php_version_id
-        .clone()
-        .filter(|id| {
-            app_state
-                .php_versions
-                .iter()
-                .any(|version| &version.id == id)
-        })
-        .or_else(|| {
-            app_state
-                .php_versions
-                .first()
-                .map(|version| version.id.clone())
-        });
+        .php_versions
+        .first()
+        .map(|version| version.id.clone());
     match nginx::config::load(&app_state.paths.nginx_versions_file()) {
         Ok(file) => {
             logs::info(format!("已加载 Nginx 版本登记：{} 个", file.versions.len()));

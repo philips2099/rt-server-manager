@@ -15,7 +15,6 @@ pub const MAX_BUFFER_LINES: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
-    Rt,
     PhpError,
     NginxError,
     NginxAccess,
@@ -41,31 +40,26 @@ pub struct PhpLogEntry {
 
 #[derive(Debug, Clone)]
 pub struct NginxLogEntry {
-    pub version_id: String,
     pub version_name: String,
     pub root: PathBuf,
 }
 
+/// 网站的访问 / 错误日志，路径与 RT 生成的站点配置中的 `access_log` / `error_log` 一致。
 #[derive(Debug, Clone)]
 pub struct SiteLogEntry {
-    pub site_id: String,
     pub site_name: String,
-    pub nginx_root: PathBuf,
+    pub access_path: PathBuf,
+    pub error_path: PathBuf,
 }
 
-/// 汇总日志来源：RT 自身、各 PHP 版本、各 Nginx 版本与各已启用网站。
+/// 只汇总当前运行中服务的日志：运行中的 PHP 错误日志、运行中 Nginx 的错误与访问日志，
+/// 以及该 Nginx 下已启用网站的访问 / 错误日志。未运行的版本与 RT 自身日志不在此列出。
 pub fn collect(
-    rt_log: PathBuf,
     php: &[PhpLogEntry],
-    nginx: &[NginxLogEntry],
+    nginx: Option<&NginxLogEntry>,
     sites: &[SiteLogEntry],
 ) -> Vec<LogSource> {
-    let mut sources = vec![LogSource {
-        id: "rt".to_string(),
-        label: "RT 自身日志".to_string(),
-        kind: SourceKind::Rt,
-        path: rt_log,
-    }];
+    let mut sources = Vec::new();
 
     for entry in php {
         // 未配置 error_log 的版本没有可读取的日志文件，如实不列出。
@@ -80,15 +74,15 @@ pub fn collect(
         });
     }
 
-    for entry in nginx {
+    if let Some(entry) = nginx {
         sources.push(LogSource {
-            id: format!("nginx:{}:error", entry.version_id),
+            id: "nginx:error".to_string(),
             label: format!("{} · 错误日志", entry.version_name),
             kind: SourceKind::NginxError,
             path: entry.root.join("logs").join("error.log"),
         });
         sources.push(LogSource {
-            id: format!("nginx:{}:access", entry.version_id),
+            id: "nginx:access".to_string(),
             label: format!("{} · 访问日志", entry.version_name),
             kind: SourceKind::NginxAccess,
             path: entry.root.join("logs").join("access.log"),
@@ -97,22 +91,16 @@ pub fn collect(
 
     for entry in sites {
         sources.push(LogSource {
-            id: format!("site:{}:access", entry.site_id),
+            id: format!("site:{}:access", entry.site_name),
             label: format!("网站 {} · 访问日志", entry.site_name),
             kind: SourceKind::SiteAccess,
-            path: entry
-                .nginx_root
-                .join("logs")
-                .join(format!("rt-{}-access.log", entry.site_id)),
+            path: entry.access_path.clone(),
         });
         sources.push(LogSource {
-            id: format!("site:{}:error", entry.site_id),
+            id: format!("site:{}:error", entry.site_name),
             label: format!("网站 {} · 错误日志", entry.site_name),
             kind: SourceKind::SiteError,
-            path: entry
-                .nginx_root
-                .join("logs")
-                .join(format!("rt-{}-error.log", entry.site_id)),
+            path: entry.error_path.clone(),
         });
     }
 
@@ -316,55 +304,51 @@ mod tests {
     }
 
     #[test]
-    fn collect_lists_rt_php_nginx_and_site_logs() {
+    fn collect_lists_only_running_service_logs() {
         let sources = collect(
-            PathBuf::from("D:/RT/logs/rt/rt.log"),
             &[PhpLogEntry {
                 version_id: "php-743".to_string(),
                 version_name: "PHP 7.4.3".to_string(),
                 error_log: Some(PathBuf::from("D:/php/logs/php_errors.log")),
             }],
-            &[NginxLogEntry {
-                version_id: "nginx-116".to_string(),
+            Some(&NginxLogEntry {
                 version_name: "Nginx 1.16.1".to_string(),
                 root: PathBuf::from("D:/nginx"),
-            }],
+            }),
             &[SiteLogEntry {
-                site_id: "site-a".to_string(),
-                site_name: "网站 A".to_string(),
-                nginx_root: PathBuf::from("D:/nginx"),
+                site_name: "site-a.test".to_string(),
+                access_path: PathBuf::from("D:/nginx/logs/rt-site-a.test-access.log"),
+                error_path: PathBuf::from("D:/nginx/logs/rt-site-a.test-error.log"),
             }],
         );
         assert_eq!(
             source_ids(&sources),
             vec![
-                "rt",
                 "php:php-743",
-                "nginx:nginx-116:error",
-                "nginx:nginx-116:access",
-                "site:site-a:access",
-                "site:site-a:error",
+                "nginx:error",
+                "nginx:access",
+                "site:site-a.test:access",
+                "site:site-a.test:error",
             ]
         );
         assert_eq!(
-            sources[4].path,
-            PathBuf::from("D:/nginx/logs/rt-site-a-access.log")
+            sources[3].path,
+            PathBuf::from("D:/nginx/logs/rt-site-a.test-access.log")
         );
     }
 
     #[test]
-    fn collect_skips_php_without_error_log() {
+    fn collect_is_empty_without_running_services() {
         let sources = collect(
-            PathBuf::from("D:/RT/logs/rt/rt.log"),
             &[PhpLogEntry {
                 version_id: "php-a".to_string(),
                 version_name: "PHP A".to_string(),
                 error_log: None,
             }],
-            &[],
+            None,
             &[],
         );
-        assert_eq!(source_ids(&sources), vec!["rt"]);
+        assert!(sources.is_empty());
     }
 
     #[test]

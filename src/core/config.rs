@@ -117,10 +117,45 @@ pub fn read_json<T: serde::de::DeserializeOwned>(path: &Path, context: &str) -> 
 }
 
 pub fn write_json_atomic<T: Serialize>(path: &Path, value: &T) -> AppResult<()> {
+    write_text_atomic(path, &to_json_text(value)?)
+}
+
+/// 序列化为带换行的整齐 JSON 文本。
+pub fn to_json_text<T: Serialize>(value: &T) -> AppResult<String> {
     let mut text = serde_json::to_string_pretty(value)
         .map_err(|error| AppError::json("无法序列化配置", error))?;
     text.push('\n');
-    write_text_atomic(path, &text)
+    Ok(text)
+}
+
+/// 目标文件内容是否与给定文本不同（文件不存在视为不同）。
+pub fn text_changed(path: &Path, text: &str) -> bool {
+    match std::fs::read_to_string(path) {
+        Ok(existing) => normalize(&existing) != normalize(text),
+        Err(_) => true,
+    }
+}
+
+fn normalize(text: &str) -> &str {
+    text.trim_start_matches('\u{feff}').trim_end()
+}
+
+/// 内容未变化时不备份、不写盘；发生变化时先备份原文件再原子写入。
+///
+/// 返回是否实际写入了文件。备份是否产生由 [`crate::core::backup::enabled`] 决定。
+pub fn save_json_if_changed<T: Serialize>(
+    path: &Path,
+    value: &T,
+    backup_dir: &Path,
+    tag: &str,
+) -> AppResult<bool> {
+    let text = to_json_text(value)?;
+    if !text_changed(path, &text) {
+        return Ok(false);
+    }
+    crate::core::backup::backup_file(path, backup_dir, tag)?;
+    write_text_atomic(path, &text)?;
+    Ok(true)
 }
 
 /// 原子写入文本文件（含 PHP ini 等非 JSON 文件）。
@@ -207,6 +242,34 @@ mod tests {
 
         let text = std::fs::read_to_string(&path).expect("应能读取配置");
         assert!(text.ends_with('\n'));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn save_json_if_changed_skips_unchanged_and_backs_up_changes() {
+        let dir = temp_test_dir("changed");
+        let path = dir.join("app.json");
+        let backup_dir = dir.join("backup");
+        let config = AppConfig::default();
+
+        assert!(save_json_if_changed(&path, &config, &backup_dir, "app").expect("首次写入应成功"));
+        let first = std::fs::read_to_string(&path).expect("应能读取配置");
+        assert!(!save_json_if_changed(&path, &config, &backup_dir, "app").expect("相同内容应成功"));
+        assert_eq!(std::fs::read_to_string(&path).expect("应能读取配置"), first);
+        assert!(
+            !backup_dir.exists(),
+            "内容未变化时不应创建备份目录或备份文件"
+        );
+
+        let mut changed = config.clone();
+        changed.minimize_to_tray = !changed.minimize_to_tray;
+        assert!(
+            save_json_if_changed(&path, &changed, &backup_dir, "app").expect("修改后写入应成功")
+        );
+        let backups = std::fs::read_dir(&backup_dir)
+            .expect("应能读取备份目录")
+            .count();
+        assert_eq!(backups, 1, "内容变化时应先备份原文件");
         std::fs::remove_dir_all(&dir).ok();
     }
 

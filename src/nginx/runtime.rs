@@ -155,52 +155,6 @@ pub fn test_config_cached(version: &NginxVersion) -> Result<(String, bool), Stri
     Ok((output, false))
 }
 
-/// 依据已记录实例信息重新启动旧 Nginx（用于启动失败后的状态回滚）。
-pub fn start_instance(instance: &NginxInstance) -> Result<NginxInstance, String> {
-    let pid_file = Path::new(&instance.pid_file);
-    if let Some(pid) = read_pid(pid_file) {
-        if process::query_identity(pid).is_some() {
-            return Err(format!("旧 Nginx 仍在运行（PID {pid}）"));
-        }
-        let _ = std::fs::remove_file(pid_file);
-    }
-
-    let output = run(
-        Path::new(&instance.nginx_exe),
-        Path::new(&instance.root),
-        Path::new(&instance.config_file),
-        &[],
-        false,
-    )?;
-    if !output.success {
-        return Err(format!(
-            "重新启动旧 Nginx 失败：\n{}",
-            summary_text(&output.text, "没有输出")
-        ));
-    }
-    let master_pid = wait_for_pid(pid_file).ok_or_else(|| {
-        format!(
-            "旧 Nginx 重启后 {} 秒内未生成 PID 文件 {}",
-            READY_TIMEOUT.as_secs(),
-            pid_file.display()
-        )
-    })?;
-    let identity = process::query_identity(master_pid)
-        .ok_or_else(|| format!("无法获取 Nginx 主进程 PID {master_pid} 的进程信息"))?;
-
-    Ok(NginxInstance {
-        version_id: instance.version_id.clone(),
-        version_name: instance.version_name.clone(),
-        port: instance.port,
-        started_at: logs::timestamp_seconds(),
-        root: instance.root.clone(),
-        nginx_exe: instance.nginx_exe.clone(),
-        config_file: instance.config_file.clone(),
-        pid_file: instance.pid_file.clone(),
-        identity,
-    })
-}
-
 /// 启动 Nginx：先测试配置，再等待主进程 PID 与监听端口就绪。
 pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
     if !Path::new(&version.nginx_exe).is_file() {

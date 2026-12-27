@@ -26,11 +26,12 @@ pub enum NginxAction {
     SetDefault,
     OpenConfig,
     OpenLogs,
+    OpenRoot,
     Remove,
     Refresh,
 }
 
-const BUTTON_DEFS: [(NginxAction, &str, i32); 11] = [
+const BUTTON_DEFS: [(NginxAction, &str, i32); 12] = [
     (NginxAction::AddDirectory, "添加 Nginx 目录", 148),
     (NginxAction::Start, "启动", 64),
     (NginxAction::Stop, "停止", 64),
@@ -40,6 +41,7 @@ const BUTTON_DEFS: [(NginxAction, &str, i32); 11] = [
     (NginxAction::SetDefault, "设为默认", 88),
     (NginxAction::OpenConfig, "打开 nginx.conf", 124),
     (NginxAction::OpenLogs, "打开日志目录", 108),
+    (NginxAction::OpenRoot, "打开根目录", 96),
     (NginxAction::Remove, "移除登记", 88),
     (NginxAction::Refresh, "刷新状态", 88),
 ];
@@ -151,7 +153,9 @@ fn is_enabled(action: NginxAction, data: &NginxPageData<'_>) -> bool {
         NginxAction::Stop | NginxAction::Restart | NginxAction::Reload => running && !data.busy,
         NginxAction::TestConfig => has_selection && !data.busy,
         NginxAction::SetDefault => has_selection && !data.busy,
-        NginxAction::OpenConfig | NginxAction::OpenLogs => selected.is_some(),
+        NginxAction::OpenConfig | NginxAction::OpenLogs | NginxAction::OpenRoot => {
+            selected.is_some()
+        }
         NginxAction::Remove => has_selection && !running && !data.busy,
         NginxAction::Refresh => !data.busy,
     }

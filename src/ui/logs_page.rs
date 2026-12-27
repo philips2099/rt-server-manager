@@ -473,7 +473,7 @@ mod tests {
             .map(|index| LogSource {
                 id: format!("src-{index}"),
                 label: format!("来源 {index}"),
-                kind: SourceKind::Rt,
+                kind: SourceKind::NginxAccess,
                 path: std::path::PathBuf::from("D:/logs/app.log"),
             })
             .collect()

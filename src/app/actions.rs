@@ -5,7 +5,6 @@ use std::path::{Path, PathBuf};
 use crate::app::orchestrator::EnvPlan;
 use crate::app::state::AppState;
 use crate::backup::{self as backup_center, BackupEntry, BackupSource};
-use crate::core::backup;
 use crate::core::config as core_config;
 use crate::diagnostics::DiagnosticsInput;
 use crate::logs;
@@ -48,10 +47,7 @@ pub fn register_php(state: &mut AppState, detection: &PhpDetection) -> Result<St
     persist_versions(state, &versions)?;
 
     state.php_versions = versions;
-    crate::php::model::sort_versions(
-        &mut state.php_versions,
-        state.config.default_php_version_id.as_deref(),
-    );
+    crate::php::model::sort_versions(&mut state.php_versions, None);
     state.selected_php = Some(record.id.clone());
     let message = format!(
         "已登记 {}（{}，{}）",
@@ -61,40 +57,6 @@ pub fn register_php(state: &mut AppState, detection: &PhpDetection) -> Result<St
     );
     state.set_status(message.clone());
     logs::info(format!("登记 PHP 版本：{} → {}", record.name, record.root));
-    Ok(message)
-}
-
-/// 设置默认 PHP 版本，写回 app.json。
-pub fn set_default_php(state: &mut AppState, id: &str) -> Result<String, String> {
-    let name = state
-        .php_by_id(id)
-        .map(|version| version.name.clone())
-        .ok_or_else(|| "PHP 版本不存在".to_string())?;
-
-    if state.config.default_php_version_id.as_deref() == Some(id) {
-        return Ok(format!("{name} 已经是默认版本"));
-    }
-
-    backup::backup_file(
-        &state.paths.app_config_file(),
-        &state.paths.backup_dir(),
-        APP_BACKUP_TAG,
-    )
-    .map_err(|error| error.to_string())?;
-
-    let mut config = state.config.clone();
-    config.default_php_version_id = Some(id.to_string());
-    core_config::save_atomic(&state.paths.app_config_file(), &config)
-        .map_err(|error| error.to_string())?;
-
-    state.config = config;
-    crate::php::model::sort_versions(
-        &mut state.php_versions,
-        state.config.default_php_version_id.as_deref(),
-    );
-    let message = format!("已将 {name} 设为默认 PHP 版本");
-    state.set_status(message.clone());
-    logs::info(message.clone());
     Ok(message)
 }
 
@@ -148,27 +110,23 @@ pub fn remove_php(state: &mut AppState, id: &str) -> Result<String, String> {
     let removed = versions.remove(index);
     persist_versions(state, &versions)?;
     state.php_versions = versions;
-    crate::php::model::sort_versions(
-        &mut state.php_versions,
-        state.config.default_php_version_id.as_deref(),
-    );
+    crate::php::model::sort_versions(&mut state.php_versions, None);
 
     if state.selected_php.as_deref() == Some(id) {
         state.selected_php = state.php_versions.first().map(|version| version.id.clone());
     }
 
-    // 默认版本被移除时清除引用，避免配置指向不存在的版本。
+    // 默认版本字段仅保留兼容，被移除时清空引用，避免配置指向不存在的版本。
     if state.config.default_php_version_id.as_deref() == Some(id) {
-        backup::backup_file(
+        let mut config = state.config.clone();
+        config.default_php_version_id = None;
+        core_config::save_json_if_changed(
             &state.paths.app_config_file(),
+            &config,
             &state.paths.backup_dir(),
             APP_BACKUP_TAG,
         )
         .map_err(|error| error.to_string())?;
-        let mut config = state.config.clone();
-        config.default_php_version_id = None;
-        core_config::save_atomic(&state.paths.app_config_file(), &config)
-            .map_err(|error| error.to_string())?;
         state.config = config;
     }
 
@@ -297,17 +255,17 @@ pub fn auto_detect_local_versions(state: &mut AppState) -> Vec<String> {
         .map(|id| !state.php_versions.iter().any(|version| &version.id == id))
         .unwrap_or(true);
     if php_default_invalid {
-        if let Some(id) = state
-            .php_versions
-            .iter()
-            .max_by(|left, right| {
-                crate::core::validation::compare_version(&left.version, &right.version)
-            })
-            .map(|version| version.id.clone())
-        {
-            if let Err(error) = set_default_php(state, &id) {
-                logs::warn(format!("设置默认 PHP 失败：{error}"));
-            }
+        let mut config = state.config.clone();
+        config.default_php_version_id = None;
+        if let Err(error) = core_config::save_json_if_changed(
+            &state.paths.app_config_file(),
+            &config,
+            &state.paths.backup_dir(),
+            APP_BACKUP_TAG,
+        ) {
+            logs::warn(format!("清理无效的默认 PHP 配置失败：{error}"));
+        } else {
+            state.config = config;
         }
     }
     let nginx_default_invalid = state
@@ -368,17 +326,15 @@ pub fn set_default_nginx(state: &mut AppState, id: &str) -> Result<String, Strin
         return Ok(format!("{name} 已经是默认版本"));
     }
 
-    backup::backup_file(
+    let mut config = state.config.clone();
+    config.default_nginx_version_id = Some(id.to_string());
+    core_config::save_json_if_changed(
         &state.paths.app_config_file(),
+        &config,
         &state.paths.backup_dir(),
         APP_BACKUP_TAG,
     )
     .map_err(|error| error.to_string())?;
-
-    let mut config = state.config.clone();
-    config.default_nginx_version_id = Some(id.to_string());
-    core_config::save_atomic(&state.paths.app_config_file(), &config)
-        .map_err(|error| error.to_string())?;
 
     state.config = config;
     crate::nginx::model::sort_versions(
@@ -414,16 +370,15 @@ pub fn remove_nginx(state: &mut AppState, id: &str) -> Result<String, String> {
     }
 
     if state.config.default_nginx_version_id.as_deref() == Some(id) {
-        backup::backup_file(
+        let mut config = state.config.clone();
+        config.default_nginx_version_id = None;
+        core_config::save_json_if_changed(
             &state.paths.app_config_file(),
+            &config,
             &state.paths.backup_dir(),
             APP_BACKUP_TAG,
         )
         .map_err(|error| error.to_string())?;
-        let mut config = state.config.clone();
-        config.default_nginx_version_id = None;
-        core_config::save_atomic(&state.paths.app_config_file(), &config)
-            .map_err(|error| error.to_string())?;
         state.config = config;
     }
 
@@ -558,12 +513,9 @@ pub fn remove_site(state: &mut AppState, id: &str) -> Result<String, String> {
     Ok(message)
 }
 
-/// 统一服务控制的执行计划：默认 PHP 版本 + 启用网站绑定的 PHP 版本，以及默认 Nginx 版本。
+/// 统一服务控制的执行计划：启用网站绑定的 PHP 版本（不再使用默认 PHP），以及默认 Nginx 版本。
 pub fn env_plan(state: &AppState) -> EnvPlan {
     let mut needed: Vec<String> = Vec::new();
-    if let Some(id) = state.config.default_php_version_id.clone() {
-        needed.push(id);
-    }
     for site in state.sites.iter().filter(|site| site.enabled) {
         if let Some(id) = site.php_version_id.clone() {
             if !needed.contains(&id) {
@@ -602,57 +554,50 @@ pub fn env_plan(state: &AppState) -> EnvPlan {
     }
 }
 
-/// 重建日志来源列表：RT 日志、各 PHP 版本错误日志、各 Nginx 版本日志与已启用网站日志。
+/// 重建日志来源列表：只包含当前运行的 PHP 与 Nginx，以及该 Nginx 下已启用网站的日志。
 pub fn sync_log_sources(state: &mut AppState) {
     let php: Vec<log_center::PhpLogEntry> = state
-        .php_versions
+        .fastcgi
         .iter()
-        .map(|version| log_center::PhpLogEntry {
-            version_id: version.id.clone(),
-            version_name: version.name.clone(),
-            error_log: php_error_log_path(version),
+        .filter_map(|instance| {
+            let version = state.php_by_id(&instance.version_id)?;
+            Some(log_center::PhpLogEntry {
+                version_id: version.id.clone(),
+                version_name: version.name.clone(),
+                error_log: php_error_log_path(version),
+            })
         })
         .collect();
 
-    let nginx: Vec<log_center::NginxLogEntry> = state
-        .nginx_versions
-        .iter()
-        .map(|version| log_center::NginxLogEntry {
-            version_id: version.id.clone(),
-            version_name: version.name.clone(),
-            root: PathBuf::from(&version.root),
-        })
-        .collect();
+    let nginx = state.nginx.as_ref().and_then(|instance| {
+        state
+            .nginx_versions
+            .iter()
+            .find(|version| version.id == instance.version_id)
+            .map(|version| log_center::NginxLogEntry {
+                version_name: version.name.clone(),
+                root: PathBuf::from(&version.root),
+            })
+    });
 
-    let nginx_root = state
-        .config
-        .default_nginx_version_id
-        .as_ref()
-        .and_then(|id| {
-            state
-                .nginx_versions
-                .iter()
-                .find(|version| &version.id == id)
-        })
-        .or_else(|| state.nginx_versions.first())
-        .map(|version| PathBuf::from(&version.root));
-
-    let sites: Vec<log_center::SiteLogEntry> = match &nginx_root {
-        Some(root) => state
+    let sites: Vec<log_center::SiteLogEntry> = match nginx.as_ref() {
+        Some(entry) => state
             .sites
             .iter()
             .filter(|site| site.enabled)
-            .map(|site| log_center::SiteLogEntry {
-                site_id: site.id.clone(),
-                site_name: site.name.clone(),
-                nginx_root: root.clone(),
+            .map(|site| {
+                let (access, error) = site_log_names(site);
+                log_center::SiteLogEntry {
+                    site_name: site.domain.clone(),
+                    access_path: entry.root.join(access),
+                    error_path: entry.root.join(error),
+                }
             })
             .collect(),
         None => Vec::new(),
     };
 
-    let rt_log = crate::logs::log_file_path(state.paths.base_dir());
-    state.logs.sources = log_center::collect(rt_log, &php, &nginx, &sites);
+    state.logs.sources = log_center::collect(&php, nginx.as_ref(), &sites);
 
     let still_exists = state
         .logs
@@ -664,6 +609,21 @@ pub fn sync_log_sources(state: &mut AppState) {
         state.logs.selected = state.logs.sources.first().map(|source| source.id.clone());
         state.logs.tail = None;
     }
+}
+
+/// 站点日志文件名：优先用登记里记录的值，否则按域名生成，与站点配置生成保持一致。
+fn site_log_names(site: &Site) -> (String, String) {
+    let access = if site.access_log.trim().is_empty() {
+        crate::sites::generator::access_log_name(&site.domain)
+    } else {
+        site.access_log.clone()
+    };
+    let error = if site.error_log.trim().is_empty() {
+        crate::sites::generator::error_log_name(&site.domain)
+    } else {
+        site.error_log.clone()
+    };
+    (access, error)
 }
 
 /// 选择日志来源并立即读取一次，避免界面空白。
@@ -747,56 +707,56 @@ pub enum SettingToggle {
     MinimizeToTray,
     StopOnExit,
     AutoBackup,
+    AutoStart,
+    AutoMonitor,
 }
 
-/// 切换设置并立即保存 app.json（保存前自动备份原文件）。
+/// 切换设置并立即保存 app.json（内容变化时才备份与写盘）。
 pub fn toggle_setting(state: &mut AppState, toggle: SettingToggle) -> Result<String, String> {
     let mut config = state.config.clone();
     let message = match toggle {
         SettingToggle::MinimizeToTray => {
             config.minimize_to_tray = !config.minimize_to_tray;
-            format!(
-                "关闭窗口时隐藏到托盘：{}",
-                if config.minimize_to_tray {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-            )
+            format!("关闭窗口时隐藏到托盘：{}", on_off(config.minimize_to_tray))
         }
         SettingToggle::StopOnExit => {
             config.stop_services_on_exit = !config.stop_services_on_exit;
             format!(
                 "退出 RT 时停止服务：{}",
-                if config.stop_services_on_exit {
-                    "开启"
-                } else {
-                    "关闭"
-                }
+                on_off(config.stop_services_on_exit)
             )
         }
         SettingToggle::AutoBackup => {
             config.auto_backup = !config.auto_backup;
-            format!(
-                "修改前自动备份：{}",
-                if config.auto_backup {
-                    "开启"
-                } else {
-                    "关闭"
-                }
-            )
+            format!("修改前自动备份：{}", on_off(config.auto_backup))
+        }
+        SettingToggle::AutoStart => {
+            config.auto_start = !config.auto_start;
+            crate::platform::autostart::set_enabled(config.auto_start)?;
+            format!("开机启动 RT：{}", on_off(config.auto_start))
+        }
+        SettingToggle::AutoMonitor => {
+            config.auto_monitor = !config.auto_monitor;
+            format!("自动检测服务：{}", on_off(config.auto_monitor))
         }
     };
 
-    let path = state.paths.app_config_file();
-    backup::backup_file(&path, &state.paths.backup_dir(), "app")
-        .map_err(|error| format!("备份 app.json 失败：{error}"))?;
-    core_config::save_atomic(&path, &config)
-        .map_err(|error| format!("保存 app.json 失败：{error}"))?;
+    core_config::save_json_if_changed(
+        &state.paths.app_config_file(),
+        &config,
+        &state.paths.backup_dir(),
+        APP_BACKUP_TAG,
+    )
+    .map_err(|error| format!("保存 app.json 失败：{error}"))?;
+    crate::core::backup::set_enabled(config.auto_backup);
     state.config = config;
     state.set_status(message.clone());
     logs::info(message.clone());
     Ok(message)
+}
+
+fn on_off(value: bool) -> &'static str {
+    if value { "开启" } else { "关闭" }
 }
 
 /// 收集配置备份需要包含的文件（规格 14.1）。

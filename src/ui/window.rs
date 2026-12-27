@@ -53,9 +53,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
     DestroyWindow, DispatchMessageW, FindWindowW, GetClientRect, GetMessageW, HICON, IDC_ARROW,
-    IDI_APPLICATION, IMAGE_ICON, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadIconW, LoadImageW,
-    MINMAXINFO, MSG, PostQuitMessage, RegisterClassW, SPI_GETWORKAREA, SW_HIDE, SW_RESTORE,
-    SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
+    IDI_APPLICATION, IMAGE_ICON, KillTimer, LR_DEFAULTSIZE, LR_SHARED, LoadCursorW, LoadIconW,
+    LoadImageW, MINMAXINFO, MSG, PostQuitMessage, RegisterClassW, SPI_GETWORKAREA, SW_HIDE,
+    SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOZORDER, SendMessageW, SetForegroundWindow, SetTimer,
     SetWindowPos, ShowWindow, SystemParametersInfoW, TranslateMessage, WM_CLOSE, WM_COMMAND,
     WM_DESTROY, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_LBUTTONDOWN, WM_MOUSEMOVE,
     WM_MOUSEWHEEL, WM_PAINT, WM_SETICON, WM_SIZE, WM_TIMER, WNDCLASSW, WS_CLIPCHILDREN,
@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.6";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.7";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -180,11 +180,14 @@ pub fn run() -> AppResult<()> {
         .unwrap_or(1000)
         .min(u64::from(u32::MAX)) as u32;
     let interval = interval.clamp(LOG_REFRESH_MIN_MS, LOG_REFRESH_MAX_MS);
+    let monitor = state::with_state(|s| s.config.auto_monitor).unwrap_or(true);
 
     unsafe {
         ShowWindow(hwnd, SW_SHOW);
         UpdateWindow(hwnd);
-        SetTimer(hwnd, TIMER_MONITOR, MONITOR_INTERVAL_MS, None);
+        if monitor {
+            SetTimer(hwnd, TIMER_MONITOR, MONITOR_INTERVAL_MS, None);
+        }
         SetTimer(hwnd, TIMER_LOG, interval, None);
         SetTimer(hwnd, TIMER_BLINK, BLINK_INTERVAL_MS, None);
     }
@@ -1003,7 +1006,6 @@ fn php_page_data(state: &state::AppState) -> php_page::PhpPageData<'_> {
         versions: &state.php_versions,
         fastcgi: &state.fastcgi,
         selected: state.selected_php.as_deref(),
-        default_php_id: state.config.default_php_version_id.as_deref(),
         status_message: &state.status_message,
         load_error: state.php_load_error.as_deref(),
         busy: state.busy,
@@ -1051,6 +1053,18 @@ fn switch_page(hwnd: HWND, page: NavPage) {
         }
     });
     invalidate(hwnd);
+}
+
+/// 按「自动检测服务状态」设置启用或停用巡检定时器。
+fn apply_monitor_timer(hwnd: HWND) {
+    let enabled = state::with_state(|state| state.config.auto_monitor).unwrap_or(true);
+    unsafe {
+        if enabled {
+            SetTimer(hwnd, TIMER_MONITOR, MONITOR_INTERVAL_MS, None);
+        } else {
+            KillTimer(hwnd, TIMER_MONITOR);
+        }
+    }
 }
 
 /// 闪烁定时器：服务运行中时切换绿点相位并重绘。
@@ -1303,7 +1317,6 @@ fn handle_diagnosis(hwnd: HWND, report: Report) {
 fn settings_view(state: &state::AppState, layout: &Layout) -> settings_page::SettingsView {
     let data = settings_page::SettingsPageData {
         config: &state.config,
-        default_php: "-".to_string(),
         default_nginx: "-".to_string(),
         theme_label: pages::theme_label(&state.config.theme),
         backups: &state.settings.backups,
@@ -1340,6 +1353,17 @@ fn handle_settings_action(hwnd: HWND, action: SettingsAction) {
             actions::toggle_setting(state, SettingToggle::AutoBackup)
         }))
         .flatten(),
+        SettingsAction::ToggleAutoStart => Some(state::with_state(|state| {
+            actions::toggle_setting(state, SettingToggle::AutoStart)
+        }))
+        .flatten(),
+        SettingsAction::ToggleAutoMonitor => {
+            let result = state::with_state(|state| {
+                actions::toggle_setting(state, SettingToggle::AutoMonitor)
+            });
+            apply_monitor_timer(hwnd);
+            result
+        }
         SettingsAction::ManualBackup => Some(state::with_state(actions::create_backup)).flatten(),
         SettingsAction::RestoreBackup => {
             let target = state::with_state(|state| {
@@ -2060,6 +2084,7 @@ fn handle_nginx_action(hwnd: HWND, action: NginxAction) {
         NginxAction::SetDefault => set_default_nginx_selected(hwnd),
         NginxAction::OpenConfig => open_nginx_config(hwnd),
         NginxAction::OpenLogs => open_nginx_logs(hwnd),
+        NginxAction::OpenRoot => open_nginx_root(hwnd),
         NginxAction::Remove => remove_nginx_selected(hwnd),
         NginxAction::Refresh => {
             on_monitor_timer(hwnd);
@@ -2182,6 +2207,18 @@ fn set_default_nginx_selected(hwnd: HWND) {
     let result = state::with_state(|state| actions::set_default_nginx(state, &id));
     report_result(hwnd, result, "设置默认 Nginx 版本失败");
 }
+fn open_nginx_root(hwnd: HWND) {
+    let root =
+        state::with_state(|state| state.selected_nginx().map(|version| version.root.clone()))
+            .flatten();
+    let Some(root) = root else {
+        return;
+    };
+    if let Err(error) = shell::open_path(&PathBuf::from(root)) {
+        dialogs::error(hwnd, "无法打开 Nginx 根目录", &error);
+    }
+}
+
 fn open_nginx_config(hwnd: HWND) {
     let config = state::with_state(|state| {
         state
@@ -2236,10 +2273,10 @@ fn handle_php_action(hwnd: HWND, action: PhpAction) {
         PhpAction::AddDirectory => begin_detection(hwnd),
         PhpAction::Start => start_selected(hwnd),
         PhpAction::Stop => stop_selected(hwnd),
-        PhpAction::SetDefault => set_default_selected(hwnd),
         PhpAction::EditPort => edit_selected_port(hwnd),
         PhpAction::EditIni => edit_selected_ini(hwnd),
         PhpAction::OpenIni => open_selected_ini(hwnd),
+        PhpAction::OpenRoot => open_php_root(hwnd),
         PhpAction::Remove => remove_selected(hwnd),
         PhpAction::Refresh => {
             on_monitor_timer(hwnd);
@@ -2302,12 +2339,15 @@ fn stop_selected(hwnd: HWND) {
     invalidate(hwnd);
 }
 
-fn set_default_selected(hwnd: HWND) {
-    let Some(id) = state::with_state(|state| state.selected_php.clone()).flatten() else {
+fn open_php_root(hwnd: HWND) {
+    let root = state::with_state(|state| state.selected_php().map(|version| version.root.clone()))
+        .flatten();
+    let Some(root) = root else {
         return;
     };
-    let result = state::with_state(|state| actions::set_default_php(state, &id));
-    report_result(hwnd, result, "设置默认 PHP 版本失败");
+    if let Err(error) = shell::open_path(&PathBuf::from(root)) {
+        dialogs::error(hwnd, "无法打开 PHP 根目录", &error);
+    }
 }
 
 fn edit_selected_port(hwnd: HWND) {

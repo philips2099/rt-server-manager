@@ -20,10 +20,10 @@ pub enum PhpAction {
     AddDirectory,
     Start,
     Stop,
-    SetDefault,
     EditPort,
     EditIni,
     OpenIni,
+    OpenRoot,
     Remove,
     Refresh,
 }
@@ -32,10 +32,10 @@ const BUTTON_DEFS: [(PhpAction, &str, i32); 9] = [
     (PhpAction::AddDirectory, "添加 PHP 目录", 132),
     (PhpAction::Start, "启动", 76),
     (PhpAction::Stop, "停止", 76),
-    (PhpAction::SetDefault, "设为默认", 96),
     (PhpAction::EditPort, "修改端口", 96),
     (PhpAction::EditIni, "php.ini 设置", 108),
     (PhpAction::OpenIni, "打开 php.ini", 108),
+    (PhpAction::OpenRoot, "打开根目录", 96),
     (PhpAction::Remove, "移除登记", 96),
     (PhpAction::Refresh, "刷新状态", 96),
 ];
@@ -58,7 +58,6 @@ pub struct PhpPageData<'a> {
     pub versions: &'a [PhpVersion],
     pub fastcgi: &'a [FastCgiInstance],
     pub selected: Option<&'a str>,
-    pub default_php_id: Option<&'a str>,
     pub status_message: &'a str,
     pub load_error: Option<&'a str>,
     pub busy: bool,
@@ -148,9 +147,9 @@ fn is_enabled(action: PhpAction, data: &PhpPageData<'_>) -> bool {
         PhpAction::AddDirectory => !data.busy,
         PhpAction::Start => has_selection && !running && !data.busy,
         PhpAction::Stop => running && !data.busy,
-        PhpAction::SetDefault => has_selection && !data.busy,
         PhpAction::EditPort => has_selection && !running && !data.busy,
         PhpAction::EditIni | PhpAction::OpenIni => has_selection && has_ini,
+        PhpAction::OpenRoot => has_selection,
         PhpAction::Remove => has_selection && !running && !data.busy,
         PhpAction::Refresh => !data.busy,
     }
@@ -278,27 +277,6 @@ pub fn draw(
             theme.text_primary,
             DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
         );
-
-        let name_width = controls::text_size(hdc, &version.name, fonts.card_title()).0;
-        if data.default_php_id == Some(version.id.as_str()) {
-            let badge = RECT {
-                left: name_area.left + name_width + scale(8, dpi),
-                top: rect.top + scale(12, dpi),
-                right: name_area.left + name_width + scale(44, dpi),
-                bottom: rect.top + scale(28, dpi),
-            };
-            if badge.right < rect.right - scale(220, dpi) {
-                controls::fill_round_rect(hdc, &badge, scale(4, dpi), theme.accent);
-                controls::draw_text(
-                    hdc,
-                    "默认",
-                    badge,
-                    fonts.small(),
-                    theme.accent_text,
-                    DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-                );
-            }
-        }
 
         let detail_area = RECT {
             left: rect.left + padding,

@@ -17,6 +17,8 @@ pub enum SettingsAction {
     ToggleTray,
     ToggleStopOnExit,
     ToggleAutoBackup,
+    ToggleAutoStart,
+    ToggleAutoMonitor,
     ManualBackup,
     RestoreBackup,
     DeleteBackup,
@@ -24,10 +26,15 @@ pub enum SettingsAction {
     RefreshBackups,
 }
 
-const TOGGLES: [(SettingsAction, &str); 3] = [
+const TOGGLES: [(SettingsAction, &str); 5] = [
     (SettingsAction::ToggleTray, "关闭窗口时隐藏到托盘"),
     (SettingsAction::ToggleStopOnExit, "退出 RT 时停止服务"),
-    (SettingsAction::ToggleAutoBackup, "修改前自动备份"),
+    (
+        SettingsAction::ToggleAutoBackup,
+        "修改前自动备份（内容变化时才备份）",
+    ),
+    (SettingsAction::ToggleAutoStart, "开机启动 RT"),
+    (SettingsAction::ToggleAutoMonitor, "自动检测服务状态"),
 ];
 
 const BUTTONS: [(SettingsAction, &str, i32); 5] = [
@@ -68,7 +75,6 @@ pub struct SettingsView {
 
 pub struct SettingsPageData<'a> {
     pub config: &'a AppConfig,
-    pub default_php: String,
     pub default_nginx: String,
     pub theme_label: String,
     pub backups: &'a [BackupEntry],
@@ -86,14 +92,11 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
 
     let config = data.config;
     let rows: Vec<(String, String)> = vec![
-        ("开机启动 RT".to_string(), on_off(config.auto_start)),
-        ("自动检测服务".to_string(), on_off(config.auto_monitor)),
         (
             "日志自动刷新间隔".to_string(),
             format!("{} 毫秒", config.log_refresh_interval),
         ),
         ("软件主题".to_string(), data.theme_label.clone()),
-        ("默认 PHP 版本".to_string(), data.default_php.clone()),
         ("默认 Nginx 版本".to_string(), data.default_nginx.clone()),
     ];
 
@@ -111,7 +114,9 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
         let value_text = on_off(match action {
             SettingsAction::ToggleTray => config.minimize_to_tray,
             SettingsAction::ToggleStopOnExit => config.stop_services_on_exit,
-            _ => config.auto_backup,
+            SettingsAction::ToggleAutoBackup => config.auto_backup,
+            SettingsAction::ToggleAutoStart => config.auto_start,
+            _ => config.auto_monitor,
         });
         toggles.push(SettingsToggle {
             action,
@@ -269,7 +274,7 @@ pub fn draw(
     };
     controls::draw_text(
         hdc,
-        "当前配置（config/app.json）· 点击开关项立即保存",
+        "当前配置（config/app.json）· 点击开关项立即保存 · By philips2099",
         title_area,
         fonts.card_title(),
         theme.text_primary,
@@ -540,7 +545,6 @@ mod tests {
     fn data<'a>(config: &'a AppConfig, backups: &'a [BackupEntry]) -> SettingsPageData<'a> {
         SettingsPageData {
             config,
-            default_php: "-".to_string(),
             default_nginx: "-".to_string(),
             theme_label: "跟随系统".to_string(),
             backups,

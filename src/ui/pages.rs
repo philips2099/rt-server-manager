@@ -158,7 +158,6 @@ fn draw_php(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContext<'_>)
         versions: context.php_versions,
         fastcgi: context.fastcgi,
         selected: context.selected_php,
-        default_php_id: context.config.default_php_version_id.as_deref(),
         status_message: context.status_message,
         load_error: context.php_load_error,
         busy: context.busy,
@@ -174,21 +173,6 @@ fn draw_php(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContext<'_>)
         context.hover_action,
         context.hover_row,
     );
-}
-
-fn default_php_name(context: &PageContext<'_>) -> String {
-    context
-        .config
-        .default_php_version_id
-        .as_deref()
-        .and_then(|id| {
-            context
-                .php_versions
-                .iter()
-                .find(|version| version.id == id)
-                .map(|version| version.name.clone())
-        })
-        .unwrap_or_else(|| "未配置".to_string())
 }
 
 fn default_nginx_name(context: &PageContext<'_>) -> String {
@@ -342,7 +326,7 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
         (
             "版本配置",
             [
-                ("默认 PHP 版本", default_php_name(context)),
+                ("PHP 启动版本", "由网站绑定决定".to_string()),
                 ("默认 Nginx 版本", default_nginx_name(context)),
                 (
                     "版本登记",
@@ -437,7 +421,6 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
 fn draw_settings(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContext<'_>) {
     let data = settings_page::SettingsPageData {
         config: context.config,
-        default_php: default_php_name(context),
         default_nginx: default_nginx_name(context),
         theme_label: theme_label(&context.config.theme),
         backups: context.settings_backups,

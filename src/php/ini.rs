@@ -95,10 +95,14 @@ pub fn load(path: &Path) -> AppResult<IniDocument> {
     Ok(IniDocument::parse(&text))
 }
 
-/// 保存前备份原 php.ini，再原子替换。
+/// 内容未变化时不写盘、不备份；变化时先备份原 php.ini，再原子替换。
 pub fn save(path: &Path, backup_dir: &Path, document: &IniDocument) -> AppResult<()> {
+    let text = document.render();
+    if !core_config::text_changed(path, &text) {
+        return Ok(());
+    }
     backup::backup_file(path, backup_dir, BACKUP_TAG)?;
-    core_config::write_text_atomic(path, &document.render())
+    core_config::write_text_atomic(path, &text)
 }
 
 fn parse_line(line: &str) -> Option<ParsedLine> {

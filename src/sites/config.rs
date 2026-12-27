@@ -43,9 +43,14 @@ pub fn load(path: &Path) -> AppResult<SitesFile> {
     Ok(file)
 }
 
+/// 内容未变化时不写盘、不备份；变化时先备份现有文件，再原子写入。
 pub fn save(path: &Path, backup_dir: &Path, file: &SitesFile) -> AppResult<()> {
+    let text = core_config::to_json_text(file)?;
+    if !core_config::text_changed(path, &text) {
+        return Ok(());
+    }
     backup::backup_file(path, backup_dir, BACKUP_TAG)?;
-    core_config::write_json_atomic(path, file)
+    core_config::write_text_atomic(path, &text)
 }
 
 #[cfg(test)]
