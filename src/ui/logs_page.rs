@@ -25,19 +25,19 @@ pub enum LogsAction {
 }
 
 const BUTTON_DEFS: [(LogsAction, &str, i32); 6] = [
-    (LogsAction::TogglePause, "暂停", 96),
-    (LogsAction::OpenRaw, "打开原始日志", 112),
-    (LogsAction::OpenDir, "打开日志目录", 112),
-    (LogsAction::Clear, "清空显示", 88),
-    (LogsAction::Search, "搜索", 64),
-    (LogsAction::RefreshSources, "刷新来源", 88),
+    (LogsAction::TogglePause, "暂停", 86),
+    (LogsAction::OpenRaw, "打开原始日志", 100),
+    (LogsAction::OpenDir, "打开日志目录", 100),
+    (LogsAction::Clear, "清空显示", 78),
+    (LogsAction::Search, "搜索", 58),
+    (LogsAction::RefreshSources, "刷新来源", 78),
 ];
 
 const LEVEL_DEFS: [(LevelFilter, &str, i32); 4] = [
-    (LevelFilter::All, "全部", 56),
-    (LevelFilter::Error, "ERROR", 72),
-    (LevelFilter::Warning, "WARN", 60),
-    (LevelFilter::Info, "INFO", 60),
+    (LevelFilter::All, "全部", 50),
+    (LevelFilter::Error, "ERROR", 66),
+    (LevelFilter::Warning, "WARN", 54),
+    (LevelFilter::Info, "INFO", 54),
 ];
 
 pub struct LogsButton {
@@ -78,8 +78,8 @@ pub struct LogsPageData<'a> {
 
 pub fn build(layout: &Layout, dpi: u32, data: &LogsPageData<'_>) -> LogsView {
     let body = pages::content_body(layout, dpi);
-    let button_height = scale(32, dpi);
-    let gap = scale(8, dpi);
+    let button_height = scale(26, dpi);
+    let gap = scale(6, dpi);
 
     let mut buttons = Vec::with_capacity(BUTTON_DEFS.len() + LEVEL_DEFS.len() + 1);
     let mut x = body.left;
@@ -473,7 +473,7 @@ mod tests {
             .map(|index| LogSource {
                 id: format!("src-{index}"),
                 label: format!("来源 {index}"),
-                kind: SourceKind::NginxAccess,
+                kind: SourceKind::SiteAccess,
                 path: std::path::PathBuf::from("D:/logs/app.log"),
             })
             .collect()

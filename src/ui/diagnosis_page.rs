@@ -25,12 +25,12 @@ pub enum DiagnosisAction {
 }
 
 const BUTTON_DEFS: [(DiagnosisAction, &str, i32); 6] = [
-    (DiagnosisAction::RunAll, "一键诊断", 112),
-    (DiagnosisAction::RunPhp, "PHP 诊断", 96),
-    (DiagnosisAction::RunNginx, "Nginx 诊断", 104),
-    (DiagnosisAction::RunSites, "网站诊断", 96),
-    (DiagnosisAction::RunPorts, "端口诊断", 96),
-    (DiagnosisAction::CopyReport, "复制报告", 96),
+    (DiagnosisAction::RunAll, "一键诊断", 100),
+    (DiagnosisAction::RunPhp, "PHP 诊断", 86),
+    (DiagnosisAction::RunNginx, "Nginx 诊断", 94),
+    (DiagnosisAction::RunSites, "网站诊断", 86),
+    (DiagnosisAction::RunPorts, "端口诊断", 86),
+    (DiagnosisAction::CopyReport, "复制报告", 86),
 ];
 
 pub struct DiagnosisButton {
@@ -62,8 +62,8 @@ pub struct DiagnosisPageData<'a> {
 
 pub fn build(layout: &Layout, dpi: u32, data: &DiagnosisPageData<'_>) -> DiagnosisView {
     let body = pages::content_body(layout, dpi);
-    let button_height = scale(32, dpi);
-    let gap = scale(8, dpi);
+    let button_height = scale(26, dpi);
+    let gap = scale(6, dpi);
 
     let mut buttons = Vec::with_capacity(BUTTON_DEFS.len());
     let mut x = body.left;
@@ -115,7 +115,7 @@ pub fn build(layout: &Layout, dpi: u32, data: &DiagnosisPageData<'_>) -> Diagnos
         bottom: list_rect.top + scale(8, dpi) + scale(22, dpi),
     };
 
-    let row_height = scale(30, dpi);
+    let row_height = scale(26, dpi);
     let mut rows = Vec::new();
     let mut top = list_header_rect.bottom + scale(4, dpi);
     for index in data.scroll..data.items.len() {

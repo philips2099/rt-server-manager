@@ -67,10 +67,6 @@ impl EnvOutcome {
         self.steps.iter().all(|step| step.ok)
     }
 
-    pub fn failed_count(&self) -> usize {
-        self.steps.iter().filter(|step| !step.ok).count()
-    }
-
     /// 用于日志与错误对话框的逐步骤文本。
     pub fn summary_text(&self) -> String {
         self.steps

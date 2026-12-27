@@ -15,9 +15,8 @@ pub const MAX_BUFFER_LINES: usize = 2000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SourceKind {
+    RtSelf,
     PhpError,
-    NginxError,
-    NginxAccess,
     SiteAccess,
     SiteError,
 }
@@ -38,12 +37,6 @@ pub struct PhpLogEntry {
     pub error_log: Option<PathBuf>,
 }
 
-#[derive(Debug, Clone)]
-pub struct NginxLogEntry {
-    pub version_name: String,
-    pub root: PathBuf,
-}
-
 /// 网站的访问 / 错误日志，路径与 RT 生成的站点配置中的 `access_log` / `error_log` 一致。
 #[derive(Debug, Clone)]
 pub struct SiteLogEntry {
@@ -52,40 +45,32 @@ pub struct SiteLogEntry {
     pub error_path: PathBuf,
 }
 
-/// 只汇总当前运行中服务的日志：运行中的 PHP 错误日志、运行中 Nginx 的错误与访问日志，
-/// 以及该 Nginx 下已启用网站的访问 / 错误日志。未运行的版本与 RT 自身日志不在此列出。
-pub fn collect(
-    php: &[PhpLogEntry],
-    nginx: Option<&NginxLogEntry>,
-    sites: &[SiteLogEntry],
-) -> Vec<LogSource> {
-    let mut sources = Vec::new();
+/// 汇总可查看的日志来源。
+///
+/// RT 自身运行日志始终列出；PHP 错误日志只在该文件确实存在时列出（php.ini 未启用
+/// `error_log` 或文件尚未生成时不显示）；Nginx 自身的 access / error 日志不再展示，
+/// 只保留 RT 下已启用网站的访问 / 错误日志。
+pub fn collect(rt_log: &Path, php: &[PhpLogEntry], sites: &[SiteLogEntry]) -> Vec<LogSource> {
+    let mut sources = vec![LogSource {
+        id: "rt:self".to_string(),
+        label: "RT 运行日志".to_string(),
+        kind: SourceKind::RtSelf,
+        path: rt_log.to_path_buf(),
+    }];
 
     for entry in php {
-        // 未配置 error_log 的版本没有可读取的日志文件，如实不列出。
         let Some(path) = entry.error_log.clone() else {
             continue;
         };
+        // 文件不存在时如实不列出，避免界面显示一个永远读不到内容的来源。
+        if !path.is_file() {
+            continue;
+        }
         sources.push(LogSource {
             id: format!("php:{}", entry.version_id),
             label: format!("{} · PHP 错误日志", entry.version_name),
             kind: SourceKind::PhpError,
             path,
-        });
-    }
-
-    if let Some(entry) = nginx {
-        sources.push(LogSource {
-            id: "nginx:error".to_string(),
-            label: format!("{} · 错误日志", entry.version_name),
-            kind: SourceKind::NginxError,
-            path: entry.root.join("logs").join("error.log"),
-        });
-        sources.push(LogSource {
-            id: "nginx:access".to_string(),
-            label: format!("{} · 访问日志", entry.version_name),
-            kind: SourceKind::NginxAccess,
-            path: entry.root.join("logs").join("access.log"),
         });
     }
 
@@ -304,51 +289,51 @@ mod tests {
     }
 
     #[test]
-    fn collect_lists_only_running_service_logs() {
+    fn collect_lists_rt_php_and_site_logs() {
+        let dir = temp_dir("collect");
+        let php_log = dir.join("php_errors.log");
+        fs::write(&php_log, "boot").unwrap();
+
         let sources = collect(
+            &dir.join("rt.log"),
             &[PhpLogEntry {
                 version_id: "php-743".to_string(),
                 version_name: "PHP 7.4.3".to_string(),
-                error_log: Some(PathBuf::from("D:/php/logs/php_errors.log")),
+                error_log: Some(php_log.clone()),
             }],
-            Some(&NginxLogEntry {
-                version_name: "Nginx 1.16.1".to_string(),
-                root: PathBuf::from("D:/nginx"),
-            }),
             &[SiteLogEntry {
                 site_name: "site-a.test".to_string(),
-                access_path: PathBuf::from("D:/nginx/logs/rt-site-a.test-access.log"),
-                error_path: PathBuf::from("D:/nginx/logs/rt-site-a.test-error.log"),
+                access_path: dir.join("rt-site-a.test-access.log"),
+                error_path: dir.join("rt-site-a.test-error.log"),
             }],
         );
         assert_eq!(
             source_ids(&sources),
             vec![
+                "rt:self",
                 "php:php-743",
-                "nginx:error",
-                "nginx:access",
                 "site:site-a.test:access",
                 "site:site-a.test:error",
             ]
         );
-        assert_eq!(
-            sources[3].path,
-            PathBuf::from("D:/nginx/logs/rt-site-a.test-access.log")
-        );
+        assert_eq!(sources[0].kind, SourceKind::RtSelf);
+        assert_eq!(sources[1].path, php_log);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn collect_is_empty_without_running_services() {
+    fn collect_skips_missing_php_log_and_keeps_rt_log() {
         let sources = collect(
+            &PathBuf::from("D:/RT/logs/rt/rt.log"),
             &[PhpLogEntry {
                 version_id: "php-a".to_string(),
                 version_name: "PHP A".to_string(),
-                error_log: None,
+                error_log: Some(PathBuf::from("D:/not-exists/php_errors.log")),
             }],
-            None,
             &[],
         );
-        assert!(sources.is_empty());
+        assert_eq!(source_ids(&sources), vec!["rt:self"]);
     }
 
     #[test]

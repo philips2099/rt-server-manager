@@ -29,15 +29,15 @@ pub enum PhpAction {
 }
 
 const BUTTON_DEFS: [(PhpAction, &str, i32); 9] = [
-    (PhpAction::AddDirectory, "添加 PHP 目录", 132),
-    (PhpAction::Start, "启动", 76),
-    (PhpAction::Stop, "停止", 76),
-    (PhpAction::EditPort, "修改端口", 96),
-    (PhpAction::EditIni, "php.ini 设置", 108),
-    (PhpAction::OpenIni, "打开 php.ini", 108),
-    (PhpAction::OpenRoot, "打开根目录", 96),
-    (PhpAction::Remove, "移除登记", 96),
-    (PhpAction::Refresh, "刷新状态", 96),
+    (PhpAction::AddDirectory, "添加 PHP 目录", 118),
+    (PhpAction::Start, "启动", 68),
+    (PhpAction::Stop, "停止", 68),
+    (PhpAction::EditPort, "修改端口", 86),
+    (PhpAction::EditIni, "php.ini 设置", 96),
+    (PhpAction::OpenIni, "打开 php.ini", 96),
+    (PhpAction::OpenRoot, "打开根目录", 86),
+    (PhpAction::Remove, "移除登记", 86),
+    (PhpAction::Refresh, "刷新状态", 86),
 ];
 
 pub struct PhpButton {
@@ -65,9 +65,9 @@ pub struct PhpPageData<'a> {
 
 pub fn build(layout: &Layout, dpi: u32, data: &PhpPageData<'_>) -> PhpView {
     let body = pages::content_body(layout, dpi);
-    let button_height = scale(32, dpi);
-    let gap = scale(8, dpi);
-    let row_height = scale(64, dpi);
+    let button_height = scale(26, dpi);
+    let gap = scale(6, dpi);
+    let row_height = scale(56, dpi);
 
     let mut buttons = Vec::with_capacity(BUTTON_DEFS.len());
     let mut x = body.left;
@@ -255,9 +255,9 @@ pub fn draw(
             let bar_width = scale(3, dpi).max(2);
             let bar = RECT {
                 left: rect.left,
-                top: rect.top + scale(12, dpi),
+                top: rect.top + scale(10, dpi),
                 right: rect.left + bar_width,
-                bottom: rect.bottom - scale(12, dpi),
+                bottom: rect.bottom - scale(10, dpi),
             };
             controls::fill_round_rect(hdc, &bar, bar_width / 2, theme.accent);
         }
@@ -265,9 +265,9 @@ pub fn draw(
         let padding = scale(16, dpi);
         let name_area = RECT {
             left: rect.left + padding,
-            top: rect.top + scale(9, dpi),
+            top: rect.top + scale(7, dpi),
             right: rect.right - scale(220, dpi),
-            bottom: rect.top + scale(31, dpi),
+            bottom: rect.top + scale(26, dpi),
         };
         controls::draw_text(
             hdc,
@@ -280,9 +280,9 @@ pub fn draw(
 
         let detail_area = RECT {
             left: rect.left + padding,
-            top: rect.top + scale(31, dpi),
+            top: rect.top + scale(26, dpi),
             right: rect.right - scale(220, dpi),
-            bottom: rect.bottom - scale(8, dpi),
+            bottom: rect.bottom - scale(6, dpi),
         };
         let detail = format!(
             "{} · {} · {}",
@@ -312,9 +312,9 @@ pub fn draw(
         };
         let status_area = RECT {
             left: rect.right - scale(212, dpi),
-            top: rect.top + scale(9, dpi),
+            top: rect.top + scale(7, dpi),
             right: rect.right - padding,
-            bottom: rect.top + scale(31, dpi),
+            bottom: rect.top + scale(26, dpi),
         };
         controls::draw_text(
             hdc,
@@ -327,9 +327,9 @@ pub fn draw(
 
         let meta_area = RECT {
             left: rect.right - scale(212, dpi),
-            top: rect.top + scale(31, dpi),
+            top: rect.top + scale(26, dpi),
             right: rect.right - padding,
-            bottom: rect.bottom - scale(8, dpi),
+            bottom: rect.bottom - scale(6, dpi),
         };
         let meta = match running {
             Some(instance) => format!("启动于 {}", instance.started_at),

@@ -15,7 +15,6 @@ use crate::ui::{FontSet, controls, scale};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsAction {
     ToggleTray,
-    ToggleStopOnExit,
     ToggleAutoBackup,
     ToggleAutoStart,
     ToggleAutoMonitor,
@@ -26,9 +25,8 @@ pub enum SettingsAction {
     RefreshBackups,
 }
 
-const TOGGLES: [(SettingsAction, &str); 5] = [
+const TOGGLES: [(SettingsAction, &str); 4] = [
     (SettingsAction::ToggleTray, "关闭窗口时隐藏到托盘"),
-    (SettingsAction::ToggleStopOnExit, "退出 RT 时停止服务"),
     (
         SettingsAction::ToggleAutoBackup,
         "修改前自动备份（内容变化时才备份）",
@@ -38,11 +36,11 @@ const TOGGLES: [(SettingsAction, &str); 5] = [
 ];
 
 const BUTTONS: [(SettingsAction, &str, i32); 5] = [
-    (SettingsAction::ManualBackup, "手动备份", 104),
-    (SettingsAction::RestoreBackup, "恢复选中", 96),
-    (SettingsAction::DeleteBackup, "删除选中", 96),
-    (SettingsAction::OpenBackupDir, "打开备份目录", 112),
-    (SettingsAction::RefreshBackups, "刷新列表", 96),
+    (SettingsAction::ManualBackup, "手动备份", 94),
+    (SettingsAction::RestoreBackup, "恢复选中", 86),
+    (SettingsAction::DeleteBackup, "删除选中", 86),
+    (SettingsAction::OpenBackupDir, "打开备份目录", 100),
+    (SettingsAction::RefreshBackups, "刷新列表", 86),
 ];
 
 pub struct SettingsToggle {
@@ -63,9 +61,12 @@ pub struct SettingsButton {
 pub struct SettingsView {
     pub config_rect: RECT,
     pub toggles: Vec<SettingsToggle>,
-    /// 只读配置行（不含三个开关）。
+    /// 只读配置行（不含开关，最后一行是版本信息）。
     pub rows: Vec<(String, String)>,
     pub rows_rect: RECT,
+    /// 右侧「操作系统信息」卡片，与配置卡片同高同宽。
+    pub os_rect: RECT,
+    pub os_rows_rect: RECT,
     pub backup_rect: RECT,
     pub buttons: Vec<SettingsButton>,
     pub info_rect: RECT,
@@ -77,6 +78,8 @@ pub struct SettingsPageData<'a> {
     pub config: &'a AppConfig,
     pub default_nginx: String,
     pub theme_label: String,
+    /// 操作系统信息，由平台层读取后传入。
+    pub os_rows: &'a [(String, String)],
     pub backups: &'a [BackupEntry],
     pub selected: usize,
     pub scroll: usize,
@@ -89,6 +92,7 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
     let row_height = scale(28, dpi);
     let padding = scale(16, dpi);
     let header = scale(48, dpi);
+    let card_gap = scale(16, dpi);
 
     let config = data.config;
     let rows: Vec<(String, String)> = vec![
@@ -98,14 +102,26 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
         ),
         ("软件主题".to_string(), data.theme_label.clone()),
         ("默认 Nginx 版本".to_string(), data.default_nginx.clone()),
+        (
+            "版本信息".to_string(),
+            format!("{} · By philips2099", env!("CARGO_PKG_VERSION")),
+        ),
     ];
 
     let config_height = header + row_height * (TOGGLES.len() + rows.len()) as i32 + scale(20, dpi);
+    // 「当前配置」只占左半，右半放同尺寸的操作系统信息卡片。
+    let card_width = ((body.right - body.left) - card_gap) / 2;
     let config_rect = RECT {
         left: body.left,
         top: body.top,
-        right: body.right,
+        right: body.left + card_width,
         bottom: body.top + config_height,
+    };
+    let os_rect = RECT {
+        left: config_rect.right + card_gap,
+        top: config_rect.top,
+        right: body.right,
+        bottom: config_rect.bottom,
     };
 
     let mut toggles = Vec::with_capacity(TOGGLES.len());
@@ -113,7 +129,6 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
     for (action, label) in TOGGLES {
         let value_text = on_off(match action {
             SettingsAction::ToggleTray => config.minimize_to_tray,
-            SettingsAction::ToggleStopOnExit => config.stop_services_on_exit,
             SettingsAction::ToggleAutoBackup => config.auto_backup,
             SettingsAction::ToggleAutoStart => config.auto_start,
             _ => config.auto_monitor,
@@ -137,6 +152,12 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
         right: config_rect.right,
         bottom: config_rect.bottom,
     };
+    let os_rows_rect = RECT {
+        left: os_rect.left + padding,
+        top: os_rect.top + header,
+        right: os_rect.right - padding,
+        bottom: os_rect.bottom - scale(12, dpi),
+    };
 
     let backup_top = config_rect.bottom + scale(16, dpi);
     let backup_rect = RECT {
@@ -147,8 +168,8 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
     };
 
     let button_top = backup_rect.top + scale(44, dpi);
-    let button_height = scale(30, dpi);
-    let gap = scale(8, dpi);
+    let button_height = scale(26, dpi);
+    let gap = scale(6, dpi);
     let has_manual = data
         .backups
         .get(data.selected)
@@ -219,6 +240,8 @@ pub fn build(layout: &Layout, dpi: u32, data: &SettingsPageData<'_>) -> Settings
         toggles,
         rows,
         rows_rect,
+        os_rect,
+        os_rows_rect,
         backup_rect,
         buttons,
         info_rect,
@@ -274,7 +297,7 @@ pub fn draw(
     };
     controls::draw_text(
         hdc,
-        "当前配置（config/app.json）· 点击开关项立即保存 · By philips2099",
+        "当前配置（config/app.json）",
         title_area,
         fonts.card_title(),
         theme.text_primary,
@@ -348,7 +371,84 @@ pub fn draw(
         y += scale(28, dpi);
     }
 
+    draw_os_card(hdc, view, theme, fonts, dpi, data);
     draw_backup_area(hdc, view, theme, fonts, dpi, data, hover);
+}
+
+/// 右侧「操作系统信息」卡片：只展示，不可交互。
+fn draw_os_card(
+    hdc: HDC,
+    view: &SettingsView,
+    theme: &Theme,
+    fonts: &FontSet,
+    dpi: u32,
+    data: &SettingsPageData<'_>,
+) {
+    draw_card(hdc, &view.os_rect, theme, dpi);
+    let title_area = RECT {
+        left: view.os_rect.left + scale(16, dpi),
+        top: view.os_rect.top + scale(16, dpi),
+        right: view.os_rect.right - scale(16, dpi),
+        bottom: view.os_rect.top + scale(38, dpi),
+    };
+    controls::draw_text(
+        hdc,
+        "操作系统信息",
+        title_area,
+        fonts.card_title(),
+        theme.text_primary,
+        DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+    );
+
+    if data.os_rows.is_empty() {
+        controls::draw_text(
+            hdc,
+            "正在读取系统信息…",
+            view.os_rows_rect,
+            fonts.small(),
+            theme.text_muted,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        return;
+    }
+
+    let row_height = scale(28, dpi);
+    let label_width = scale(96, dpi);
+    let mut y = view.os_rows_rect.top;
+    for (label, value) in data.os_rows {
+        if y + row_height > view.os_rows_rect.bottom {
+            break;
+        }
+        let label_area = RECT {
+            left: view.os_rows_rect.left + scale(6, dpi),
+            top: y,
+            right: view.os_rows_rect.left + scale(6, dpi) + label_width,
+            bottom: y + row_height,
+        };
+        controls::draw_text(
+            hdc,
+            label,
+            label_area,
+            fonts.small(),
+            theme.text_secondary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+        let value_area = RECT {
+            left: label_area.right,
+            top: y,
+            right: view.os_rows_rect.right - scale(6, dpi),
+            bottom: y + row_height,
+        };
+        controls::draw_text(
+            hdc,
+            value,
+            value_area,
+            fonts.small(),
+            theme.text_primary,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        y += row_height;
+    }
 }
 
 fn draw_backup_area(
@@ -542,17 +642,50 @@ mod tests {
     use crate::ui::layout;
     use std::path::PathBuf;
 
+    fn sample_os_rows() -> &'static [(String, String)] {
+        static ROWS: std::sync::OnceLock<Vec<(String, String)>> = std::sync::OnceLock::new();
+        ROWS.get_or_init(|| {
+            vec![
+                ("操作系统".to_string(), "Windows".to_string()),
+                ("系统架构".to_string(), "x64".to_string()),
+            ]
+        })
+    }
+
     fn data<'a>(config: &'a AppConfig, backups: &'a [BackupEntry]) -> SettingsPageData<'a> {
         SettingsPageData {
             config,
             default_nginx: "-".to_string(),
             theme_label: "跟随系统".to_string(),
+            os_rows: sample_os_rows(),
             backups,
             selected: 0,
             scroll: 0,
             backup_dir: "D:/RT/config/backup",
             message: "",
         }
+    }
+
+    #[test]
+    fn config_and_os_cards_share_size_and_version_row_is_last() {
+        let layout = layout::compute(1180, 760, 96);
+        let config = AppConfig::default();
+        let backups: Vec<BackupEntry> = Vec::new();
+        let view = build(&layout, 96, &data(&config, &backups));
+
+        assert_eq!(view.config_rect.top, view.os_rect.top);
+        assert_eq!(view.config_rect.bottom, view.os_rect.bottom);
+        assert_eq!(
+            view.config_rect.right - view.config_rect.left,
+            view.os_rect.right - view.os_rect.left
+        );
+        assert!(view.os_rect.left > view.config_rect.right);
+        assert_eq!(
+            view.rows.last().map(|(label, _)| label.as_str()),
+            Some("版本信息")
+        );
+        assert!(view.rows.last().unwrap().1.contains("philips2099"));
+        assert_eq!(view.toggles.len(), 4);
     }
 
     #[test]

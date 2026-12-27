@@ -16,9 +16,9 @@ pub enum DashboardAction {
 }
 
 const BUTTONS: [(DashboardAction, &str, i32); 3] = [
-    (DashboardAction::StartAll, "一键启动", 104),
-    (DashboardAction::StopAll, "一键停止", 104),
-    (DashboardAction::RestartAll, "一键重启", 104),
+    (DashboardAction::StartAll, "一键启动", 92),
+    (DashboardAction::StopAll, "一键停止", 92),
+    (DashboardAction::RestartAll, "一键重启", 92),
 ];
 
 pub struct DashButton {
@@ -36,8 +36,8 @@ pub struct DashboardView {
 }
 
 pub fn build(body: RECT, dpi: u32, busy: bool, has_running: bool) -> DashboardView {
-    let height = scale(32, dpi);
-    let gap = scale(8, dpi);
+    let height = scale(26, dpi);
+    let gap = scale(6, dpi);
     let mut buttons = Vec::with_capacity(BUTTONS.len());
     let mut x = body.left;
     for (action, label, width) in BUTTONS {

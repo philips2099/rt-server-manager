@@ -554,7 +554,8 @@ pub fn env_plan(state: &AppState) -> EnvPlan {
     }
 }
 
-/// 重建日志来源列表：只包含当前运行的 PHP 与 Nginx，以及该 Nginx 下已启用网站的日志。
+/// 重建日志来源列表：RT 自身日志、运行中 PHP 的错误日志（文件存在时才列出），
+/// 以及运行中 Nginx 下已启用网站的访问 / 错误日志。
 pub fn sync_log_sources(state: &mut AppState) {
     let php: Vec<log_center::PhpLogEntry> = state
         .fastcgi
@@ -569,19 +570,17 @@ pub fn sync_log_sources(state: &mut AppState) {
         })
         .collect();
 
-    let nginx = state.nginx.as_ref().and_then(|instance| {
+    // 站点日志由运行中的 Nginx 生成，Nginx 未运行时没有可读取的站点日志。
+    let nginx_root = state.nginx.as_ref().and_then(|instance| {
         state
             .nginx_versions
             .iter()
             .find(|version| version.id == instance.version_id)
-            .map(|version| log_center::NginxLogEntry {
-                version_name: version.name.clone(),
-                root: PathBuf::from(&version.root),
-            })
+            .map(|version| PathBuf::from(&version.root))
     });
 
-    let sites: Vec<log_center::SiteLogEntry> = match nginx.as_ref() {
-        Some(entry) => state
+    let sites: Vec<log_center::SiteLogEntry> = match nginx_root {
+        Some(root) => state
             .sites
             .iter()
             .filter(|site| site.enabled)
@@ -589,15 +588,16 @@ pub fn sync_log_sources(state: &mut AppState) {
                 let (access, error) = site_log_names(site);
                 log_center::SiteLogEntry {
                     site_name: site.domain.clone(),
-                    access_path: entry.root.join(access),
-                    error_path: entry.root.join(error),
+                    access_path: root.join(access),
+                    error_path: root.join(error),
                 }
             })
             .collect(),
         None => Vec::new(),
     };
 
-    state.logs.sources = log_center::collect(&php, nginx.as_ref(), &sites);
+    let rt_log = crate::logs::log_file_path(state.paths.base_dir());
+    state.logs.sources = log_center::collect(&rt_log, &php, &sites);
 
     let still_exists = state
         .logs
@@ -705,7 +705,6 @@ pub fn kill_all_services() -> Result<String, String> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingToggle {
     MinimizeToTray,
-    StopOnExit,
     AutoBackup,
     AutoStart,
     AutoMonitor,
@@ -718,13 +717,6 @@ pub fn toggle_setting(state: &mut AppState, toggle: SettingToggle) -> Result<Str
         SettingToggle::MinimizeToTray => {
             config.minimize_to_tray = !config.minimize_to_tray;
             format!("关闭窗口时隐藏到托盘：{}", on_off(config.minimize_to_tray))
-        }
-        SettingToggle::StopOnExit => {
-            config.stop_services_on_exit = !config.stop_services_on_exit;
-            format!(
-                "退出 RT 时停止服务：{}",
-                on_off(config.stop_services_on_exit)
-            )
         }
         SettingToggle::AutoBackup => {
             config.auto_backup = !config.auto_backup;

@@ -29,15 +29,15 @@ pub enum SiteAction {
 }
 
 const BUTTON_DEFS: [(SiteAction, &str, i32); 9] = [
-    (SiteAction::AddSite, "添加网站", 104),
-    (SiteAction::Enable, "启用", 64),
-    (SiteAction::Disable, "停用", 64),
-    (SiteAction::Edit, "编辑", 64),
-    (SiteAction::OpenRoot, "打开网站根目录", 128),
-    (SiteAction::OpenConfig, "打开站点配置", 112),
-    (SiteAction::OpenSite, "打开网站", 88),
-    (SiteAction::Delete, "删除网站", 88),
-    (SiteAction::Refresh, "刷新", 64),
+    (SiteAction::AddSite, "添加网站", 94),
+    (SiteAction::Enable, "启用", 58),
+    (SiteAction::Disable, "停用", 58),
+    (SiteAction::Edit, "编辑", 58),
+    (SiteAction::OpenRoot, "打开网站根目录", 114),
+    (SiteAction::OpenConfig, "打开站点配置", 100),
+    (SiteAction::OpenSite, "打开网站", 78),
+    (SiteAction::Delete, "删除网站", 78),
+    (SiteAction::Refresh, "刷新", 58),
 ];
 
 pub struct SiteButton {
@@ -66,9 +66,9 @@ pub struct SitesPageData<'a> {
 
 pub fn build(layout: &Layout, dpi: u32, data: &SitesPageData<'_>) -> SitesView {
     let body = pages::content_body(layout, dpi);
-    let button_height = scale(32, dpi);
-    let gap = scale(8, dpi);
-    let row_height = scale(62, dpi);
+    let button_height = scale(26, dpi);
+    let gap = scale(6, dpi);
+    let row_height = scale(54, dpi);
 
     let mut buttons = Vec::with_capacity(BUTTON_DEFS.len());
     let mut x = body.left;
@@ -255,9 +255,9 @@ pub fn draw(
             let bar_width = scale(3, dpi).max(2);
             let bar = RECT {
                 left: rect.left,
-                top: rect.top + scale(12, dpi),
+                top: rect.top + scale(10, dpi),
                 right: rect.left + bar_width,
-                bottom: rect.bottom - scale(12, dpi),
+                bottom: rect.bottom - scale(10, dpi),
             };
             controls::fill_round_rect(hdc, &bar, bar_width / 2, theme.accent);
         }
@@ -266,9 +266,9 @@ pub fn draw(
         let info_right = rect.right - scale(200, dpi);
         let name_area = RECT {
             left: rect.left + padding,
-            top: rect.top + scale(8, dpi),
+            top: rect.top + scale(6, dpi),
             right: info_right,
-            bottom: rect.top + scale(30, dpi),
+            bottom: rect.top + scale(25, dpi),
         };
         controls::draw_text(
             hdc,
@@ -281,9 +281,9 @@ pub fn draw(
 
         let detail_area = RECT {
             left: rect.left + padding,
-            top: rect.top + scale(30, dpi),
+            top: rect.top + scale(25, dpi),
             right: info_right,
-            bottom: rect.bottom - scale(8, dpi),
+            bottom: rect.bottom - scale(6, dpi),
         };
         let php_label = match site.php_version_id.as_deref() {
             None => "纯静态".to_string(),
@@ -315,9 +315,9 @@ pub fn draw(
         };
         let status_area = RECT {
             left: info_right,
-            top: rect.top + scale(8, dpi),
+            top: rect.top + scale(6, dpi),
             right: rect.right - padding,
-            bottom: rect.top + scale(30, dpi),
+            bottom: rect.top + scale(25, dpi),
         };
         controls::draw_text(
             hdc,
@@ -330,9 +330,9 @@ pub fn draw(
 
         let url_area = RECT {
             left: info_right,
-            top: rect.top + scale(30, dpi),
+            top: rect.top + scale(25, dpi),
             right: rect.right - padding,
-            bottom: rect.bottom - scale(8, dpi),
+            bottom: rect.bottom - scale(6, dpi),
         };
         controls::draw_text(
             hdc,

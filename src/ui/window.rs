@@ -63,7 +63,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.1.7";
+const WINDOW_TITLE: &str = "RT Server Manager 1.1.8";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -1319,6 +1319,7 @@ fn settings_view(state: &state::AppState, layout: &Layout) -> settings_page::Set
         config: &state.config,
         default_nginx: "-".to_string(),
         theme_label: pages::theme_label(&state.config.theme),
+        os_rows: &[],
         backups: &state.settings.backups,
         selected: state.settings.selected,
         scroll: state.settings.scroll,
@@ -1343,10 +1344,6 @@ fn handle_settings_action(hwnd: HWND, action: SettingsAction) {
     let result: Option<Result<String, String>> = match action {
         SettingsAction::ToggleTray => Some(state::with_state(|state| {
             actions::toggle_setting(state, SettingToggle::MinimizeToTray)
-        }))
-        .flatten(),
-        SettingsAction::ToggleStopOnExit => Some(state::with_state(|state| {
-            actions::toggle_setting(state, SettingToggle::StopOnExit)
         }))
         .flatten(),
         SettingsAction::ToggleAutoBackup => Some(state::with_state(|state| {
@@ -1532,8 +1529,10 @@ fn open_default_site(hwnd: HWND) {
 }
 
 /// 退出流程：确认 → 在后台结束所有 Nginx / PHP 进程 → 移除托盘图标并销毁窗口。
+///
+/// 退出 RT 固定结束所有服务，不再提供「退出时保留服务」的开关。
 fn request_exit(hwnd: HWND) {
-    let (busy, stop_services, running, services) = state::with_state(|state| {
+    let (busy, running, services) = state::with_state(|state| {
         let mut services = Vec::new();
         if let Some(instance) = state.nginx.as_ref() {
             services.push(format!(
@@ -1553,12 +1552,11 @@ fn request_exit(hwnd: HWND) {
         }
         (
             state.busy,
-            state.config.stop_services_on_exit,
             state.nginx.is_some() || !state.fastcgi.is_empty(),
             services.join("\n"),
         )
     })
-    .unwrap_or((false, false, false, String::new()));
+    .unwrap_or((false, false, String::new()));
 
     if busy {
         logs::warn("退出 RT：后台任务仍在执行，已取消退出");
@@ -1572,13 +1570,9 @@ fn request_exit(hwnd: HWND) {
 
     let text = if !running {
         "退出 RT 前将结束系统中所有 nginx.exe 与 php-cgi.exe 进程。\n\n确定退出 RT 吗？".to_string()
-    } else if stop_services {
-        format!(
-            "退出 RT 前将结束系统中所有 nginx.exe 与 php-cgi.exe 进程（包括不是 RT 启动的实例）：\n\n{services}\n\n确定退出吗？"
-        )
     } else {
         format!(
-            "当前设置为「退出 RT 时不结束服务」，将直接退出：\n\n{services}\n\n退出后这些服务会继续运行，但 RT 不再提供状态监控与管理。\n\n确定退出吗？"
+            "退出 RT 前将结束系统中所有 nginx.exe 与 php-cgi.exe 进程（包括不是 RT 启动的实例）：\n\n{services}\n\n确定退出吗？"
         )
     };
 
@@ -1590,23 +1584,15 @@ fn request_exit(hwnd: HWND) {
     // 确认后立即移除托盘图标，避免图标在等待进程结束时继续停留。
     tray::remove(hwnd);
 
-    if running && stop_services {
-        logs::info("退出 RT：正在结束所有 Nginx / PHP 进程");
-        state::with_state(|state| {
-            state.busy = true;
-            state.set_status("正在结束 Nginx / PHP 进程并退出…".to_string());
-        });
-        unsafe {
-            ShowWindow(hwnd, SW_HIDE);
-        }
-        tasks::spawn_exit_stop(hwnd);
-        return;
+    logs::info("退出 RT：正在结束所有 Nginx / PHP 进程");
+    state::with_state(|state| {
+        state.busy = true;
+        state.set_status("正在结束 Nginx / PHP 进程并退出…".to_string());
+    });
+    unsafe {
+        ShowWindow(hwnd, SW_HIDE);
     }
-
-    if running {
-        logs::info("退出 RT：按设置保留服务继续运行，RT 不再监控");
-    }
-    finish_exit(hwnd);
+    tasks::spawn_exit_stop(hwnd);
 }
 
 /// 移除托盘图标并销毁窗口，触发消息循环退出。
@@ -2653,6 +2639,14 @@ fn handle_dashboard_action(hwnd: HWND, action: DashboardAction) {
 fn handle_env_done(_hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
     let succeeded = outcome.succeeded();
     let summary = outcome.summary_text();
+    // 状态栏直接显示未完成的步骤名称，用户无需再次操作即可知道失败在哪一步。
+    let failed_steps = outcome
+        .steps
+        .iter()
+        .filter(|step| !step.ok)
+        .map(|step| step.name.clone())
+        .collect::<Vec<_>>()
+        .join("、");
     logs::info(format!(
         "{}结束：{}",
         mode.title(),
@@ -2667,11 +2661,7 @@ fn handle_env_done(_hwnd: HWND, mode: EnvMode, outcome: EnvOutcome) {
         if succeeded {
             state.set_status(format!("{}完成", mode.title()));
         } else {
-            state.set_status(format!(
-                "{}失败：{} 个步骤未完成",
-                mode.title(),
-                outcome.failed_count()
-            ));
+            state.set_status(format!("{}失败：{} 未完成", mode.title(), failed_steps));
         }
     });
 

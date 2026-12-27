@@ -1,6 +1,7 @@
 //! 端口占用检测：只查询信息，不结束任何占用端口的进程。
 
-use std::net::TcpListener;
+use std::thread::sleep;
+use std::time::Duration;
 
 use windows_sys::Win32::NetworkManagement::IpHelper::{
     GetExtendedTcpTable, MIB_TCPTABLE_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
@@ -13,24 +14,32 @@ const AF_INET: u32 = 2;
 const ERROR_SUCCESS: u32 = 0;
 const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
 
+/// 监听记录的检测次数与间隔：进程刚被结束时，系统 TCP 表可能短暂保留旧记录。
+const LISTEN_CHECK_ATTEMPTS: usize = 10;
+const LISTEN_CHECK_INTERVAL: Duration = Duration::from_millis(60);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PortListener {
     pub pid: u32,
     pub process_name: String,
 }
 
-/// 端口当前是否可被 RT 绑定到 127.0.0.1。
+/// 端口当前是否可被 RT 使用。
 ///
-/// 绑定测试本身即可判定可用性；仅在失败时才枚举系统 TCP 表以获取占用进程信息，
-/// 避免每次启动都遍历端口表。
+/// 判定依据是「是否已有进程在监听该端口」，而不是一次性独占绑定测试：
+/// Windows 上刚结束的进程、已断开的连接会让端口短暂无法独占绑定，但不会阻止
+/// 新进程继续监听，直接绑定会误报端口冲突（表现为一键停止后立即启动时某个
+/// 步骤失败，再点一次又成功）。短重试用于等待残留监听记录消失。
 pub fn check_available(port: u16) -> Result<(), String> {
-    match TcpListener::bind(("127.0.0.1", port)) {
-        Ok(listener) => {
-            drop(listener);
-            Ok(())
+    for attempt in 0..LISTEN_CHECK_ATTEMPTS {
+        if listener_on(port).is_none() {
+            return Ok(());
         }
-        Err(_) => Err(describe_conflict(port)),
+        if attempt + 1 < LISTEN_CHECK_ATTEMPTS {
+            sleep(LISTEN_CHECK_INTERVAL);
+        }
     }
+    Err(describe_conflict(port))
 }
 
 /// 查询处于 LISTEN 状态并占用该端口的进程。
@@ -95,6 +104,7 @@ pub fn describe_conflict(port: u16) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpListener;
 
     #[test]
     fn free_port_is_available() {

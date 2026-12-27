@@ -51,7 +51,7 @@ impl NavPage {
             Self::Sites => "管理本地网站、域名与网站根目录",
             Self::Php => "登记 PHP 版本并管理 FastCGI 实例",
             Self::Nginx => "登记 Nginx 版本并管理配置文件",
-            Self::Logs => "查看 RT、PHP 与 Nginx 的日志",
+            Self::Logs => "查看 RT 运行日志与网站日志",
             Self::Diagnostics => "检查环境、端口与配置问题",
             Self::Settings => "调整 RT 的行为与默认项",
         }
@@ -157,7 +157,7 @@ fn draw_brand(hdc: HDC, layout: &Layout, theme: &Theme, fonts: &FontSet, dpi: u3
     };
     controls::draw_text(
         hdc,
-        "RT Server Manager",
+        "RTSM",
         name_area,
         fonts.brand(),
         theme.text_primary,

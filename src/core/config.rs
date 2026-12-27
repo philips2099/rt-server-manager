@@ -20,7 +20,6 @@ pub struct AppConfig {
     pub default_nginx_version_id: Option<String>,
     pub auto_start: bool,
     pub minimize_to_tray: bool,
-    pub stop_services_on_exit: bool,
     pub auto_monitor: bool,
     pub log_refresh_interval: u64,
     pub auto_backup: bool,
@@ -36,7 +35,6 @@ impl Default for AppConfig {
             default_nginx_version_id: None,
             auto_start: false,
             minimize_to_tray: true,
-            stop_services_on_exit: true,
             auto_monitor: true,
             log_refresh_interval: 1000,
             auto_backup: true,
@@ -210,7 +208,6 @@ mod tests {
         assert!(config.default_nginx_version_id.is_none());
         assert!(!config.auto_start);
         assert!(config.minimize_to_tray);
-        assert!(config.stop_services_on_exit);
         assert!(config.auto_monitor);
         assert_eq!(config.log_refresh_interval, 1000);
         assert!(config.auto_backup);

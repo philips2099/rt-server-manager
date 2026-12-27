@@ -32,18 +32,18 @@ pub enum NginxAction {
 }
 
 const BUTTON_DEFS: [(NginxAction, &str, i32); 12] = [
-    (NginxAction::AddDirectory, "添加 Nginx 目录", 148),
-    (NginxAction::Start, "启动", 64),
-    (NginxAction::Stop, "停止", 64),
-    (NginxAction::Restart, "重启", 64),
-    (NginxAction::Reload, "重载配置", 88),
-    (NginxAction::TestConfig, "配置测试", 88),
-    (NginxAction::SetDefault, "设为默认", 88),
-    (NginxAction::OpenConfig, "打开 nginx.conf", 124),
-    (NginxAction::OpenLogs, "打开日志目录", 108),
-    (NginxAction::OpenRoot, "打开根目录", 96),
-    (NginxAction::Remove, "移除登记", 88),
-    (NginxAction::Refresh, "刷新状态", 88),
+    (NginxAction::AddDirectory, "添加 Nginx 目录", 132),
+    (NginxAction::Start, "启动", 58),
+    (NginxAction::Stop, "停止", 58),
+    (NginxAction::Restart, "重启", 58),
+    (NginxAction::Reload, "重载配置", 78),
+    (NginxAction::TestConfig, "配置测试", 78),
+    (NginxAction::SetDefault, "设为默认", 78),
+    (NginxAction::OpenConfig, "打开 nginx.conf", 110),
+    (NginxAction::OpenLogs, "打开日志目录", 96),
+    (NginxAction::OpenRoot, "打开根目录", 86),
+    (NginxAction::Remove, "移除登记", 78),
+    (NginxAction::Refresh, "刷新状态", 78),
 ];
 
 pub struct NginxButton {
@@ -72,9 +72,9 @@ pub struct NginxPageData<'a> {
 
 pub fn build(layout: &Layout, dpi: u32, data: &NginxPageData<'_>) -> NginxView {
     let body = pages::content_body(layout, dpi);
-    let button_height = scale(32, dpi);
-    let gap = scale(8, dpi);
-    let row_height = scale(64, dpi);
+    let button_height = scale(26, dpi);
+    let gap = scale(6, dpi);
+    let row_height = scale(56, dpi);
 
     let mut buttons = Vec::with_capacity(BUTTON_DEFS.len());
     let mut x = body.left;
@@ -261,9 +261,9 @@ pub fn draw(
             let bar_width = scale(3, dpi).max(2);
             let bar = RECT {
                 left: rect.left,
-                top: rect.top + scale(12, dpi),
+                top: rect.top + scale(10, dpi),
                 right: rect.left + bar_width,
-                bottom: rect.bottom - scale(12, dpi),
+                bottom: rect.bottom - scale(10, dpi),
             };
             controls::fill_round_rect(hdc, &bar, bar_width / 2, theme.accent);
         }
@@ -271,9 +271,9 @@ pub fn draw(
         let padding = scale(16, dpi);
         let name_area = RECT {
             left: rect.left + padding,
-            top: rect.top + scale(9, dpi),
+            top: rect.top + scale(7, dpi),
             right: rect.right - scale(220, dpi),
-            bottom: rect.top + scale(31, dpi),
+            bottom: rect.top + scale(26, dpi),
         };
         controls::draw_text(
             hdc,
@@ -288,9 +288,9 @@ pub fn draw(
         if data.default_nginx_id == Some(version.id.as_str()) {
             let badge = RECT {
                 left: name_area.left + name_width + scale(8, dpi),
-                top: rect.top + scale(12, dpi),
+                top: rect.top + scale(10, dpi),
                 right: name_area.left + name_width + scale(44, dpi),
-                bottom: rect.top + scale(28, dpi),
+                bottom: rect.top + scale(24, dpi),
             };
             if badge.right < rect.right - scale(220, dpi) {
                 controls::fill_round_rect(hdc, &badge, scale(4, dpi), theme.accent);
@@ -307,9 +307,9 @@ pub fn draw(
 
         let detail_area = RECT {
             left: rect.left + padding,
-            top: rect.top + scale(31, dpi),
+            top: rect.top + scale(26, dpi),
             right: rect.right - scale(220, dpi),
-            bottom: rect.bottom - scale(8, dpi),
+            bottom: rect.bottom - scale(6, dpi),
         };
         let detail = format!("{} · {}", version.version, version.root);
         controls::draw_text(
@@ -333,9 +333,9 @@ pub fn draw(
         };
         let status_area = RECT {
             left: rect.right - scale(212, dpi),
-            top: rect.top + scale(9, dpi),
+            top: rect.top + scale(7, dpi),
             right: rect.right - padding,
-            bottom: rect.top + scale(31, dpi),
+            bottom: rect.top + scale(26, dpi),
         };
         controls::draw_text(
             hdc,
@@ -348,9 +348,9 @@ pub fn draw(
 
         let meta_area = RECT {
             left: rect.right - scale(212, dpi),
-            top: rect.top + scale(31, dpi),
+            top: rect.top + scale(26, dpi),
             right: rect.right - padding,
-            bottom: rect.bottom - scale(8, dpi),
+            bottom: rect.bottom - scale(6, dpi),
         };
         let meta = match running {
             Some(instance) => format!("启动于 {}", instance.started_at),

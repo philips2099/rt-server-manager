@@ -5,7 +5,7 @@
 
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant, UNIX_EPOCH};
@@ -60,7 +60,6 @@ pub fn test_config(version: &NginxVersion) -> Result<String, String> {
         Path::new(&version.root),
         Path::new(&version.config_file),
         &["-t"],
-        true,
     )?;
     if output.success {
         Ok(summary_text(&output.text, "配置语法正确"))
@@ -79,7 +78,6 @@ pub fn test_instance(instance: &NginxInstance) -> Result<String, String> {
         Path::new(&instance.root),
         Path::new(&instance.config_file),
         &["-t"],
-        true,
     )?;
     if output.success {
         Ok(summary_text(&output.text, "配置语法正确"))
@@ -186,27 +184,15 @@ pub fn start(version: &NginxVersion) -> Result<NginxInstance, String> {
         ));
     }
 
-    let output = run(
+    // 端口被其他进程监听时 nginx.exe 会启动后立即退出，wait_for_pid 会立即返回失败原因，
+    // 这里不做端口预检：NginxVersion.http_port 只是登记信息，站点实际监听端口由站点配置决定。
+    let mut child = spawn_detached(
         Path::new(&version.nginx_exe),
         Path::new(&version.root),
         Path::new(&version.config_file),
-        &[],
-        false,
     )?;
-    if !output.success {
-        return Err(format!(
-            "nginx.exe 启动命令返回失败：\n{}",
-            summary_text(&output.text, "没有输出")
-        ));
-    }
 
-    let master_pid = wait_for_pid(&pid_file).ok_or_else(|| {
-        format!(
-            "Nginx 启动后 {} 秒内未生成 PID 文件 {}，请执行配置测试查看原因",
-            READY_TIMEOUT.as_secs(),
-            pid_file.display()
-        )
-    })?;
+    let master_pid = wait_for_pid(&pid_file, &mut child)?;
 
     let identity = process::query_identity(master_pid)
         .ok_or_else(|| format!("无法获取 Nginx 主进程 PID {master_pid} 的进程信息"))?;
@@ -284,7 +270,6 @@ fn send_signal(instance: &NginxInstance, signal: &str) -> Result<(), String> {
         Path::new(&instance.root),
         Path::new(&instance.config_file),
         &["-s", signal],
-        true,
     )?;
     if !output.success {
         return Err(format!(
@@ -317,7 +302,6 @@ pub fn reload(instance: &NginxInstance) -> Result<String, String> {
         Path::new(&instance.root),
         Path::new(&instance.config_file),
         &["-s", "reload"],
-        true,
     )?;
     if !output.success {
         return Err(format!(
@@ -394,34 +378,44 @@ fn read_pid(path: &Path) -> Option<u32> {
     text.trim().parse::<u32>().ok()
 }
 
-fn wait_for_pid(path: &Path) -> Option<u32> {
+fn wait_for_pid(path: &Path, child: &mut Child) -> Result<u32, String> {
     let deadline = Instant::now() + READY_TIMEOUT;
-    while Instant::now() < deadline {
+    loop {
         if let Some(pid) = read_pid(path) {
             if process::query_identity(pid).is_some() {
-                return Some(pid);
+                return Ok(pid);
             }
+        }
+        // nginx.exe 通常常驻，启动失败时会立即退出：此时无需等到超时。
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                return Err(format!(
+                    "nginx.exe 启动后立即退出（退出码 {}），通常是端口被占用或配置无法应用，请执行配置测试查看原因",
+                    status
+                        .code()
+                        .map(|code| code.to_string())
+                        .unwrap_or_else(|| "未知".to_string())
+                ));
+            }
+            Ok(None) => {}
+            Err(error) => {
+                return Err(format!("无法获取 nginx.exe 运行状态：{error}"));
+            }
+        }
+        if Instant::now() >= deadline {
+            return Err(format!(
+                "Nginx 启动后 {} 秒内未生成 PID 文件 {}，请执行配置测试查看原因",
+                READY_TIMEOUT.as_secs(),
+                path.display()
+            ));
         }
         sleep(POLL_INTERVAL);
     }
-    read_pid(path).filter(|pid| process::query_identity(*pid).is_some())
 }
 
-/// 执行 nginx.exe。
-///
-/// `capture` 为 true 时收集输出（用于 -t / -s）；启动时不能收集输出，
-/// 因为 Windows 上 Nginx 主进程会继承管道句柄，读取输出会一直等到 Nginx 退出。
-fn run(
-    binary: &Path,
-    root: &Path,
-    config: &Path,
-    extra: &[&str],
-    capture: bool,
-) -> Result<CommandOutput, String> {
-    let prefix = format!(
-        "{}\\",
-        root.display().to_string().trim_end_matches(['\\', '/'])
-    );
+/// 执行 nginx.exe 并收集输出，用于 `-t` / `-s` 等会自行退出的命令。
+fn run(binary: &Path, root: &Path, config: &Path, extra: &[&str]) -> Result<CommandOutput, String> {
+    let prefix = prefix_arg(root);
     let mut command = Command::new(binary);
     command
         .current_dir(root)
@@ -436,19 +430,6 @@ fn run(
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW);
 
-    if !capture {
-        command.stdout(Stdio::null()).stderr(Stdio::null());
-        // Windows 上 nginx.exe 自身就是长期运行的主进程，
-        // 这里只负责启动，不等待它退出，后续通过 PID 文件与端口判断就绪。
-        command
-            .spawn()
-            .map_err(|error| format!("执行 nginx.exe 失败：{error}"))?;
-        return Ok(CommandOutput {
-            success: true,
-            text: String::new(),
-        });
-    }
-
     let output = command
         .output()
         .map_err(|error| format!("执行 nginx.exe 失败：{error}"))?;
@@ -459,6 +440,33 @@ fn run(
         success: output.status.success(),
         text: text.trim().to_string(),
     })
+}
+
+/// 启动常驻的 nginx.exe：Windows 上 Nginx 主进程会继承管道句柄，
+/// 因此不能收集输出，只负责启动并返回子进程句柄用于检测启动失败。
+fn spawn_detached(binary: &Path, root: &Path, config: &Path) -> Result<Child, String> {
+    let prefix = prefix_arg(root);
+    let mut command = Command::new(binary);
+    command
+        .current_dir(root)
+        .arg("-p")
+        .arg(prefix)
+        .arg("-c")
+        .arg(config)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW);
+    command
+        .spawn()
+        .map_err(|error| format!("执行 nginx.exe 失败：{error}"))
+}
+
+fn prefix_arg(root: &Path) -> String {
+    format!(
+        "{}\\",
+        root.display().to_string().trim_end_matches(['\\', '/'])
+    )
 }
 
 /// 输出可能包含多行诊断信息，界面对话框只保留前若干字符。

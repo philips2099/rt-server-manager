@@ -3,7 +3,7 @@
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::thread;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
@@ -285,13 +285,51 @@ impl RealActions {
     }
 }
 
+/// 刚结束的进程可能留下短暂的端口 / 临时目录状态，第二次尝试通常可以成功。
+///
+/// 只在「进程启动后立即退出」这类瞬态错误上重试一次：配置错误仍会如实失败，
+/// 不会因为重试掩盖真实问题。
+const RETRY_DELAY: Duration = Duration::from_millis(300);
+
+fn start_php_with_retry(version: &PhpVersion) -> Result<FastCgiInstance, String> {
+    match fastcgi::start(version) {
+        Ok(instance) => Ok(instance),
+        Err(error) if error.contains("立即退出") => {
+            crate::logs::warn(format!(
+                "PHP {} 启动后立即退出，{} ms 后重试一次：{error}",
+                version.name,
+                RETRY_DELAY.as_millis()
+            ));
+            thread::sleep(RETRY_DELAY);
+            fastcgi::start(version)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+fn start_nginx_with_retry(version: &NginxVersion) -> Result<NginxInstance, String> {
+    match nginx_runtime::start(version) {
+        Ok(instance) => Ok(instance),
+        Err(error) if error.contains("立即退出") => {
+            crate::logs::warn(format!(
+                "Nginx {} 启动后立即退出，{} ms 后重试一次：{error}",
+                version.name,
+                RETRY_DELAY.as_millis()
+            ));
+            thread::sleep(RETRY_DELAY);
+            nginx_runtime::start(version)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 impl EnvActions for RealActions {
     fn kill_all_services(&mut self) -> Result<String, String> {
         crate::app::actions::kill_all_services()
     }
 
     fn start_php(&mut self, version: &PhpVersion) -> Result<FastCgiInstance, String> {
-        fastcgi::start(version)
+        start_php_with_retry(version)
     }
 
     /// 各版本 FastCGI 相互独立，并行启动以压缩整体耗时；返回顺序与入参一致。
@@ -299,7 +337,7 @@ impl EnvActions for RealActions {
         if versions.len() <= 1 {
             return versions
                 .iter()
-                .map(|version| fastcgi::start(version))
+                .map(|version| start_php_with_retry(version))
                 .collect();
         }
 
@@ -309,7 +347,7 @@ impl EnvActions for RealActions {
             for (index, version) in versions.iter().enumerate() {
                 let collected = &collected;
                 scope.spawn(move || {
-                    let result = fastcgi::start(version);
+                    let result = start_php_with_retry(version);
                     let mut slots = match collected.lock() {
                         Ok(slots) => slots,
                         Err(poisoned) => poisoned.into_inner(),
@@ -350,7 +388,7 @@ impl EnvActions for RealActions {
     }
 
     fn start_nginx(&mut self, version: &NginxVersion) -> Result<NginxInstance, String> {
-        nginx_runtime::start(version)
+        start_nginx_with_retry(version)
     }
 
     fn progress(&mut self, step: &Step) {
@@ -390,7 +428,17 @@ pub fn spawn_env_job(hwnd: HWND, plan: EnvPlan, mode: EnvMode) {
             if outcome.succeeded() {
                 crate::logs::info(format!("一键{label}完成，用时 {elapsed} ms"));
             } else {
-                crate::logs::warn(format!("一键{label}失败，用时 {elapsed} ms"));
+                // 把未完成的步骤名称与详情写入运行日志，便于定位是哪一步失败。
+                let failed = outcome
+                    .steps
+                    .iter()
+                    .filter(|step| !step.ok)
+                    .map(|step| format!("{}（{}）", step.name, step.detail.replace('\n', " ")))
+                    .collect::<Vec<_>>()
+                    .join("；");
+                crate::logs::warn(format!(
+                    "一键{label}失败，用时 {elapsed} ms；未完成步骤：{failed}"
+                ));
             }
         }
         post(

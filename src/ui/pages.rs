@@ -419,10 +419,12 @@ fn draw_dashboard(hdc: HDC, body: RECT, theme: &Theme, context: &PageContext<'_>
 }
 
 fn draw_settings(hdc: HDC, layout: &Layout, theme: &Theme, context: &PageContext<'_>) {
+    let os_rows = crate::platform::system_info::rows();
     let data = settings_page::SettingsPageData {
         config: context.config,
         default_nginx: default_nginx_name(context),
         theme_label: theme_label(&context.config.theme),
+        os_rows: &os_rows,
         backups: context.settings_backups,
         selected: context.settings_selected,
         scroll: context.settings_scroll,
