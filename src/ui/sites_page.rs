@@ -68,7 +68,16 @@ pub fn build(layout: &Layout, dpi: u32, data: &SitesPageData<'_>) -> SitesView {
     let body = pages::content_body(layout, dpi);
     let button_height = scale(26, dpi);
     let gap = scale(6, dpi);
-    let row_height = scale(54, dpi);
+    // 已启用并开放局域网的站点行内会多显示一行地址，行高相应增加。
+    let row_height = if data
+        .sites
+        .iter()
+        .any(|site| site.lan_enabled && site.enabled)
+    {
+        scale(68, dpi)
+    } else {
+        scale(54, dpi)
+    };
 
     let mut buttons = Vec::with_capacity(BUTTON_DEFS.len());
     let mut x = body.left;
@@ -304,6 +313,30 @@ pub fn draw(
             DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
         );
 
+        // 开放局域网访问的站点额外显示一条局域网访问地址。
+        if site.lan_enabled {
+            let lan_text = match crate::platform::lan_ip() {
+                Some(ip) => format!("局域网 http://{ip}:{}/", site.http_port),
+                None => format!("局域网 http://<本机IP>:{}/", site.http_port),
+            };
+            if site.enabled {
+                let lan_area = RECT {
+                    left: rect.left + padding,
+                    top: rect.top + scale(42, dpi),
+                    right: info_right,
+                    bottom: rect.bottom - scale(4, dpi),
+                };
+                controls::draw_text(
+                    hdc,
+                    &lan_text,
+                    lan_area,
+                    fonts.small(),
+                    theme.accent,
+                    DT_LEFT | DT_TOP | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+            }
+        }
+
         let (status_text, status_color) = if site.enabled {
             if data.nginx_running {
                 ("已启用 · 服务中".to_string(), theme.success)
@@ -404,6 +437,7 @@ mod tests {
             access_log: String::new(),
             error_log: String::new(),
             config_file: "D:/nginx/conf/rt/sites/a.conf".to_string(),
+            lan_enabled: false,
             created_at: String::new(),
             updated_at: String::new(),
             https_enabled: false,

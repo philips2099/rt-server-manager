@@ -475,6 +475,7 @@ pub fn register_site(
     root: &str,
     http_port: u16,
     php_version_id: Option<&str>,
+    lan_enabled: bool,
 ) -> Result<String, String> {
     ensure_php_registered(state, php_version_id)?;
     let site = sites_manager::build(
@@ -482,8 +483,9 @@ pub fn register_site(
         name,
         domain,
         root,
-        php_version_id,
         http_port,
+        php_version_id,
+        lan_enabled,
         &logs::timestamp_seconds(),
     )?;
 
@@ -514,12 +516,13 @@ pub fn update_site(
     root: &str,
     http_port: u16,
     php_version_id: Option<&str>,
+    lan_enabled: bool,
 ) -> Result<String, String> {
     if state.site_by_id(id).is_none() {
         return Err("网站登记不存在".to_string());
     }
     ensure_php_registered(state, php_version_id)?;
-    let (name, domain, root, http_port, php) = sites_manager::validate_edit(
+    let (name, domain, root, http_port, php, lan_enabled) = sites_manager::validate_edit(
         &state.sites,
         id,
         name,
@@ -527,6 +530,7 @@ pub fn update_site(
         root,
         http_port,
         php_version_id,
+        lan_enabled,
     )?;
 
     let mut sites = state.sites.clone();
@@ -538,6 +542,7 @@ pub fn update_site(
     target.root = root;
     target.http_port = http_port;
     target.php_version_id = php;
+    target.lan_enabled = lan_enabled;
     target.updated_at = logs::timestamp_seconds();
     let updated = target.clone();
     persist_sites(state, &sites)?;

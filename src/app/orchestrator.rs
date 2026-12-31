@@ -507,6 +507,7 @@ mod tests {
             access_log: String::new(),
             error_log: String::new(),
             config_file: String::new(),
+            lan_enabled: false,
             created_at: String::new(),
             updated_at: String::new(),
             https_enabled: false,

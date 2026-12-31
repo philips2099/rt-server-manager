@@ -10,8 +10,9 @@ pub fn build(
     name: &str,
     domain: &str,
     root: &str,
-    php_version_id: Option<&str>,
     http_port: u16,
+    php_version_id: Option<&str>,
+    lan_enabled: bool,
     timestamp: &str,
 ) -> Result<Site, String> {
     let name = name.trim();
@@ -48,6 +49,7 @@ pub fn build(
         access_log: String::new(),
         error_log: String::new(),
         config_file: String::new(),
+        lan_enabled,
         created_at: timestamp.to_string(),
         updated_at: timestamp.to_string(),
         https_enabled: false,
@@ -65,7 +67,8 @@ pub fn validate_edit(
     root: &str,
     http_port: u16,
     php_version_id: Option<&str>,
-) -> Result<(String, String, String, u16, Option<String>), String> {
+    lan_enabled: bool,
+) -> Result<(String, String, String, u16, Option<String>, bool), String> {
     let name = name.trim();
     let domain = domain.trim();
     let root = root.trim();
@@ -91,6 +94,7 @@ pub fn validate_edit(
         root.to_string(),
         http_port,
         normalize_php(php_version_id),
+        lan_enabled,
     ))
 }
 
@@ -191,6 +195,7 @@ mod tests {
             access_log: String::new(),
             error_log: String::new(),
             config_file: String::new(),
+            lan_enabled: false,
             created_at: String::new(),
             updated_at: String::new(),
             https_enabled: false,
@@ -207,8 +212,9 @@ mod tests {
             "网站 A",
             " site-a.test ",
             &root,
-            Some("php-83"),
             8088,
+            Some("php-83"),
+            false,
             "now",
         )
         .expect("应创建成功");
@@ -217,26 +223,37 @@ mod tests {
         assert!(!site.enabled);
         assert_eq!(site.php_version_id.as_deref(), Some("php-83"));
         assert_eq!(site.index_files.len(), 3);
+        assert!(!site.lan_enabled);
     }
 
     #[test]
     fn duplicate_domain_is_rejected_case_insensitively() {
         let root = std::env::temp_dir().display().to_string();
         let existing = vec![site("site-a", "site-a.test")];
-        assert!(build(&existing, "B", "SITE-A.TEST", &root, None, 80, "now").is_err());
+        let result = build(&existing, "B", "SITE-A.TEST", &root, 80, None, false, "now");
+        assert!(result.is_err());
     }
 
     #[test]
     fn invalid_domain_is_rejected() {
         let root = std::env::temp_dir().display().to_string();
-        assert!(build(&[], "A", "http://a.test", &root, None, 80, "now").is_err());
-        assert!(build(&[], "A", "a b.test", &root, None, 80, "now").is_err());
-        assert!(build(&[], "A", "", &root, None, 80, "now").is_err());
+        assert!(build(&[], "A", "http://a.test", &root, 80, None, false, "now").is_err());
+        assert!(build(&[], "A", "a b.test", &root, 80, None, false, "now").is_err());
+        assert!(build(&[], "A", "", &root, 80, None, false, "now").is_err());
     }
 
     #[test]
     fn missing_root_is_rejected() {
-        let result = build(&[], "A", "a.test", "Z:\\rt-missing-root", None, 80, "now");
+        let result = build(
+            &[],
+            "A",
+            "a.test",
+            "Z:\\rt-missing-root",
+            80,
+            None,
+            false,
+            "now",
+        );
         assert!(result.is_err());
     }
 
@@ -250,7 +267,7 @@ mod tests {
     #[test]
     fn blank_php_binding_becomes_none() {
         let root = std::env::temp_dir().display().to_string();
-        let site = build(&[], "A", "a.test", &root, Some("   "), 80, "now").expect("应成功");
+        let site = build(&[], "A", "a.test", &root, 80, Some("   "), false, "now").expect("应成功");
         assert!(site.php_version_id.is_none());
     }
 }

@@ -547,6 +547,15 @@ pub fn spawn_site_job(hwnd: HWND, job: SiteJob) {
             sites_config::save(&job.sites_file, &job.backup_dir, &file)
                 .map_err(|error| format!("保存 sites.json 失败：{error}"))?;
 
+            // 只在「从关闭变为开启」时提示一次防火墙放行，避免重复启用时反复刷屏。
+            let lan_first_time = updated.lan_enabled
+                && !job
+                    .sites
+                    .iter()
+                    .find(|item| item.id == updated.id)
+                    .map(|item| item.lan_enabled)
+                    .unwrap_or(false);
+
             let message = match kind {
                 SiteJobKind::Enable => {
                     let suffix = if job.nginx.is_none() {
@@ -554,13 +563,30 @@ pub fn spawn_site_job(hwnd: HWND, job: SiteJob) {
                     } else {
                         ""
                     };
+                    let lan = if lan_first_time {
+                        format!(
+                            "；首次开启局域网访问，需在 Windows 防火墙放行端口 {}",
+                            updated.http_port
+                        )
+                    } else {
+                        String::new()
+                    };
                     format!(
-                        "已启用 {}（{}，端口 {}{suffix}）",
+                        "已启用 {}（{}，端口 {}{suffix}）{lan}",
                         updated.name, updated.domain, updated.http_port
                     )
                 }
                 SiteJobKind::Disable => format!("已停用 {}", updated.name),
             };
+            if kind == SiteJobKind::Enable && lan_first_time {
+                crate::logs::info(format!(
+                    "网站 {} 已开启局域网访问，请在 Windows 防火墙放行 TCP 端口 {}（局域网地址 http://{}:{}）",
+                    updated.domain,
+                    updated.http_port,
+                    crate::platform::lan_ip().unwrap_or_else(|| "<本机IP>".to_string()),
+                    updated.http_port
+                ));
+            }
             Ok((sites, message))
         })();
 

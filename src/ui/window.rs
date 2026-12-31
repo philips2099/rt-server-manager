@@ -68,7 +68,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 const WINDOW_CLASS: &str = "RTMainWindowClass";
-const WINDOW_TITLE: &str = "RT Server Manager 1.2.1";
+const WINDOW_TITLE: &str = "RT Server Manager 1.2.2";
 const INSTANCE_MUTEX: &str = "RT-Server-Manager-SingleInstance";
 const WM_MOUSELEAVE: u32 = 0x02A3;
 const TIMER_MONITOR: usize = 1;
@@ -2335,7 +2335,7 @@ fn add_site(hwnd: HWND) {
     let form = dialogs::SiteForm {
         name_label: "网站名称",
         name: "",
-        domain_label: "域名（自行修改 HOSTS）",
+        domain_label: "域名（可选择或输入）",
         domain: "",
         domain_options: &domains,
         root_label: "网站根目录",
@@ -2345,8 +2345,10 @@ fn add_site(hwnd: HWND) {
         php_label: "PHP 版本",
         php_options: &options,
         php_selected: None,
+        lan_label: "允许局域网访问",
+        lan_checked: false,
     };
-    let Some((values, php)) = dialogs::edit_site_form(hwnd, "添加网站", &form) else {
+    let Some((values, php, lan)) = dialogs::edit_site_form(hwnd, "添加网站", &form) else {
         return;
     };
 
@@ -2366,6 +2368,7 @@ fn add_site(hwnd: HWND) {
             values.get(2).map(String::as_str).unwrap_or(""),
             port,
             php.as_deref(),
+            lan,
         )
     });
     report_result(hwnd, result, "添加网站失败");
@@ -2383,7 +2386,7 @@ fn edit_site(hwnd: HWND) {
     let form = dialogs::SiteForm {
         name_label: "网站名称",
         name: site.name.as_str(),
-        domain_label: "域名（自行修改 HOSTS）",
+        domain_label: "域名（可选择或输入）",
         domain: site.domain.as_str(),
         domain_options: &domains,
         root_label: "网站根目录",
@@ -2393,8 +2396,10 @@ fn edit_site(hwnd: HWND) {
         php_label: "PHP 版本",
         php_options: &options,
         php_selected: site.php_version_id.as_deref(),
+        lan_label: "允许局域网访问",
+        lan_checked: site.lan_enabled,
     };
-    let Some((values, php)) = dialogs::edit_site_form(hwnd, "编辑网站", &form) else {
+    let Some((values, php, lan)) = dialogs::edit_site_form(hwnd, "编辑网站", &form) else {
         return;
     };
 
@@ -2415,6 +2420,7 @@ fn edit_site(hwnd: HWND) {
             values.get(2).map(String::as_str).unwrap_or(""),
             port,
             php.as_deref(),
+            lan,
         )
     });
     let saved = matches!(&result, Some(Ok(_)));

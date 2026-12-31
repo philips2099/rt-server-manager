@@ -29,8 +29,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     IsHungAppWindow, IsWindow, LoadCursorW, MSG, RegisterClassW, SW_SHOW, SWP_NOACTIVATE,
     SWP_NOMOVE, SWP_NOSIZE, SendMessageW, SetForegroundWindow, SetWindowLongPtrW, SetWindowPos,
     ShowWindow, TranslateMessage, WM_CLOSE, WM_COMMAND, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN,
-    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
+    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_PAINT, WM_SETFONT, WM_SETTEXT, WNDCLASSW, WS_CHILD,
+    WS_CLIPCHILDREN, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP, WS_TABSTOP, WS_VISIBLE,
 };
 
 use crate::php::ini;
@@ -43,7 +43,9 @@ const WM_CTLCOLOREDIT: u32 = 0x0133;
 const WM_CTLCOLORLISTBOX: u32 = 0x0134;
 
 // 组合框（下拉列表）消息与样式。
+const CBS_DROPDOWN: u32 = 0x0002;
 const CBS_DROPDOWNLIST: u32 = 0x0003;
+const CBS_AUTOHSCROLL: u32 = 0x0040;
 const WS_VSCROLL: u32 = 0x0020_0000;
 const CB_ADDSTRING: u32 = 0x0143;
 const CB_SETITEMDATA: u32 = 0x0151;
@@ -74,11 +76,24 @@ pub enum FormRowKind<'a> {
         options: &'a [(String, Option<String>)],
         selected: Option<&'a str>,
     },
+    /// 复选框行：无实际输入框，只在表单结果里返回布尔值。
+    Checkbox { checked: bool },
 }
 
 enum Slot {
     Edit(usize),
     Combo(usize),
+    /// 复选框行：返回值存在 `DialogState.checks` 中。
+    Check(usize),
+}
+
+/// 一个组合框：控件句柄、列表项对应的返回值，以及是否为可输入的下拉。
+struct ComboState {
+    handle: isize,
+    /// 只读下拉（PHP 版本）的返回值，与列表项顺序一致。
+    values: Vec<Option<String>>,
+    /// 可输入下拉（域名）：提交时读取输入框文本，而不是选中项映射值。
+    editable: bool,
 }
 
 struct DialogState {
@@ -93,9 +108,11 @@ struct DialogState {
     fields: Vec<RECT>,
     slots: Vec<Slot>,
     edits: Vec<isize>,
-    /// 每个下拉列表：控件句柄 + 选项对应的返回值。
-    combos: Vec<(isize, Vec<Option<String>>)>,
+    /// 每个下拉列表：只读或多选的可编辑下拉。
+    combos: Vec<ComboState>,
     php_combo: Option<usize>,
+    /// 复选框行初始状态与切换状态。
+    checks: Vec<bool>,
     buttons: [RECT; 2],
     hover: Option<usize>,
     tracking: bool,
@@ -118,6 +135,8 @@ impl Drop for DialogState {
 pub struct FormResult {
     pub values: Vec<String>,
     pub php: Option<Option<String>>,
+    /// 与复选框行一一对应的布尔值。
+    pub checks: Vec<bool>,
 }
 
 pub fn confirm(owner: HWND, title: &str, text: &str) -> bool {
@@ -515,16 +534,18 @@ pub struct SiteForm<'a> {
     pub php_label: &'a str,
     pub php_options: &'a [(String, Option<String>)],
     pub php_selected: Option<&'a str>,
+    pub lan_label: &'a str,
+    pub lan_checked: bool,
 }
 
-/// 网站表单：名称、域名下拉、根目录、端口与 PHP 版本下拉。
+/// 网站表单：名称、域名下拉、根目录、端口、PHP 版本下拉、是否允许局域网访问。
 ///
 /// `domain_options` 由调用方过滤掉已被其他网站使用的域名，避免重复选择。
 pub fn edit_site_form(
     owner: HWND,
     title: &str,
     form: &SiteForm<'_>,
-) -> Option<(Vec<String>, Option<String>)> {
+) -> Option<(Vec<String>, Option<String>, bool)> {
     let rows = [
         FormRow {
             label: form.name_label,
@@ -552,10 +573,17 @@ pub fn edit_site_form(
                 selected: form.php_selected,
             },
         },
+        FormRow {
+            label: form.lan_label,
+            kind: FormRowKind::Checkbox {
+                checked: form.lan_checked,
+            },
+        },
     ];
-    let subtitle = "域名需先在 hosts 中指向 127.0.0.1，才能用域名访问本机站点";
+    let subtitle = "可直接输入任意域名，或从下拉中选择；域名需自行在 HOSTS 中指向 127.0.0.1";
     let result = run_form(owner, title, Some(subtitle), &rows, 660)?;
-    Some((result.values, result.php.unwrap_or(None)))
+    let lan = result.checks.first().copied().unwrap_or(false);
+    Some((result.values, result.php.unwrap_or(None), lan))
 }
 
 /// php.ini 常用配置编辑。返回发生变化的 (键, 新值)；取消时返回 `None`。
@@ -653,26 +681,14 @@ fn run_form(
                 state.edits.push(edit as isize);
             }
             FormRowKind::Domain { value, options } => {
-                let mut items: Vec<(String, Option<String>)> = options
-                    .iter()
-                    .map(|item| (item.clone(), Some(item.clone())))
-                    .collect();
-                // 旧域名不在候选列表时补到首位；新增网站时给出「请选择域名」占位项。
-                if value.is_empty() {
-                    items.insert(0, ("请选择域名".to_string(), Some(String::new())));
-                } else if !items
-                    .iter()
-                    .any(|(label, _)| label.eq_ignore_ascii_case(value))
-                {
-                    items.insert(0, (value.to_string(), Some(value.to_string())));
-                }
-                let selected = items
-                    .iter()
-                    .position(|(label, _)| label.eq_ignore_ascii_case(value))
-                    .unwrap_or(0);
-                let (combo, map) = create_combo(dialog, &field, &items, selected, body_font);
+                // 可编辑下拉：既能从候选里选，也能直接输入任意域名。
+                let combo = create_domain_combo(dialog, &field, options, value, body_font);
                 state.slots.push(Slot::Combo(state.combos.len()));
-                state.combos.push((combo as isize, map));
+                state.combos.push(ComboState {
+                    handle: combo as isize,
+                    values: Vec::new(),
+                    editable: true,
+                });
             }
             FormRowKind::Php { options, selected } => {
                 let selected = selected
@@ -685,7 +701,16 @@ fn run_form(
                 let (combo, map) = create_combo(dialog, &field, options, selected, body_font);
                 state.slots.push(Slot::Combo(state.combos.len()));
                 state.php_combo = Some(state.combos.len());
-                state.combos.push((combo as isize, map));
+                state.combos.push(ComboState {
+                    handle: combo as isize,
+                    values: map,
+                    editable: false,
+                });
+            }
+            FormRowKind::Checkbox { checked } => {
+                // 复选框不占真实输入框，只在「字段区」画一个自绘小方块。
+                state.slots.push(Slot::Check(state.checks.len()));
+                state.checks.push(*checked);
             }
         }
     }
@@ -714,6 +739,7 @@ fn run_form(
     Some(FormResult {
         values,
         php: state.php_result.take(),
+        checks: std::mem::take(&mut state.checks),
     })
 }
 
@@ -781,6 +807,7 @@ fn create_dialog(
         edits: Vec::new(),
         combos: Vec::new(),
         php_combo: None,
+        checks: Vec::new(),
         buttons: [RECT::default(); 2],
         hover: None,
         tracking: false,
@@ -913,6 +940,48 @@ fn create_combo(
     (hwnd, values)
 }
 
+/// 可输入下拉框：候选可下拉选择，也可直接输入任意文本。
+fn create_domain_combo(
+    parent: HWND,
+    field: &RECT,
+    candidates: &[String],
+    text: &str,
+    font: HFONT,
+) -> HWND {
+    let class_name = wide("COMBOBOX");
+    let item_height = field.bottom - field.top;
+    let height = item_height + candidates.len().min(8) as i32 * item_height;
+    let hwnd = unsafe {
+        CreateWindowExW(
+            0,
+            class_name.as_ptr(),
+            ptr::null(),
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | WS_VSCROLL | CBS_DROPDOWN | CBS_AUTOHSCROLL,
+            field.left,
+            field.top - 1,
+            field.right - field.left,
+            height,
+            parent,
+            ptr::null_mut(),
+            GetModuleHandleW(ptr::null()),
+            ptr::null(),
+        )
+    };
+    if hwnd.is_null() {
+        return hwnd;
+    }
+    unsafe {
+        SendMessageW(hwnd, WM_SETFONT, font as usize, 1);
+        for item in candidates {
+            let item = wide(item);
+            SendMessageW(hwnd, CB_ADDSTRING, 0, item.as_ptr() as isize);
+        }
+        let text = wide(text);
+        SendMessageW(hwnd, WM_SETTEXT, 0, text.as_ptr() as isize);
+    }
+    hwnd
+}
+
 fn run_modal(dialog: HWND, owner: HWND, focus: HWND) {
     unsafe {
         EnableWindow(owner, 0);
@@ -1018,8 +1087,24 @@ fn control_of_slot(state: &DialogState, index: usize) -> Option<HWND> {
         Slot::Combo(position) => state
             .combos
             .get(*position)
-            .map(|(handle, _)| *handle as HWND),
+            .map(|combo| combo.handle as HWND),
+        Slot::Check(_) => None,
     }
+}
+
+/// 行号对应的复选框状态槽位；非复选框行返回 `None`。
+fn check_slot(state: &DialogState, index: usize) -> Option<usize> {
+    match state.slots.get(index)? {
+        Slot::Check(position) => Some(*position),
+        _ => None,
+    }
+}
+
+/// 复选框小方块的绘制区域。
+fn check_box_area(field: &RECT, dpi: u32) -> RECT {
+    let size = scale(18, dpi);
+    let top = field.top + (field.bottom - field.top - size) / 2;
+    controls::rect(field.left, top, field.left + size, top + size)
 }
 
 /// 表单卡片：标题、标签、输入框底与按钮全部自绘，与主界面风格一致。
@@ -1091,6 +1176,36 @@ fn draw_form(hwnd: HWND, target: HDC) {
 
         let field_fill = theme::mix(theme.card_bg, theme.card_border, 0.35);
         for (index, field) in state.fields.iter().enumerate() {
+            // 复选框行不画输入框，只画一个方形指示区。
+            if let Some(position) = check_slot(state, index) {
+                let box_area = check_box_area(field, dpi);
+                controls::fill_round_rect(hdc, &box_area, scale(3, dpi), field_fill);
+                controls::stroke_round_rect(hdc, &box_area, scale(3, dpi), theme.card_border, 1);
+                if state.checks.get(position).copied().unwrap_or(false) {
+                    let inner = controls::rect(
+                        box_area.left + scale(3, dpi),
+                        box_area.top + scale(3, dpi),
+                        box_area.right - scale(3, dpi),
+                        box_area.bottom - scale(3, dpi),
+                    );
+                    controls::fill_round_rect(hdc, &inner, scale(2, dpi), theme.accent);
+                }
+                let hint_area = controls::rect(
+                    box_area.right + scale(8, dpi),
+                    field.top,
+                    field.right,
+                    field.bottom,
+                );
+                controls::draw_text(
+                    hdc,
+                    "勾选后监听 0.0.0.0（需自行在防火墙放行该端口）",
+                    hint_area,
+                    state.fonts.small(),
+                    theme.text_secondary,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+                );
+                continue;
+            }
             let focused = control_of_slot(state, index)
                 .map(|control| control == focus)
                 .unwrap_or(false);
@@ -1171,34 +1286,47 @@ unsafe fn commit_dialog(hwnd: HWND) {
     }
     let state = unsafe { &mut *state };
     let mut values = Vec::with_capacity(state.slots.len());
+    let mut checks = Vec::with_capacity(state.checks.len());
     for index in 0..state.slots.len() {
         let value = match &state.slots[index] {
             Slot::Edit(position) => read_control_text(state.edits[*position] as HWND),
             Slot::Combo(position) => {
-                let (combo, items) = &state.combos[*position];
-                let selected = unsafe { SendMessageW(*combo as HWND, CB_GETCURSEL, 0, 0) };
-                if selected >= 0 {
-                    items
-                        .get(selected as usize)
-                        .cloned()
-                        .flatten()
-                        .unwrap_or_default()
+                let combo = &state.combos[*position];
+                let handle = combo.handle as HWND;
+                if combo.editable {
+                    // 可输入下拉以输入框里的文本为准，允许任意自定义域名。
+                    read_control_text(handle).trim().to_string()
                 } else {
-                    String::new()
+                    let selected = unsafe { SendMessageW(handle, CB_GETCURSEL, 0, 0) };
+                    if selected >= 0 {
+                        combo
+                            .values
+                            .get(selected as usize)
+                            .cloned()
+                            .flatten()
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    }
                 }
+            }
+            Slot::Check(position) => {
+                checks.push(state.checks.get(*position).copied().unwrap_or(false));
+                String::new()
             }
         };
         values.push(value);
     }
     if let Some(position) = state.php_combo {
-        let (combo, items) = &state.combos[position];
-        let selected = unsafe { SendMessageW(*combo as HWND, CB_GETCURSEL, 0, 0) };
+        let combo = &state.combos[position];
+        let selected = unsafe { SendMessageW(combo.handle as HWND, CB_GETCURSEL, 0, 0) };
         state.php_result = Some(if selected >= 0 {
-            items.get(selected as usize).cloned().unwrap_or(None)
+            combo.values.get(selected as usize).cloned().unwrap_or(None)
         } else {
             None
         });
     }
+    state.checks = checks;
     state.result = Some(values);
     unsafe {
         DestroyWindow(hwnd);
@@ -1277,8 +1405,38 @@ unsafe extern "system" fn dialog_proc(
             if state.is_null() {
                 return 0;
             }
+            let state = unsafe { &mut *state };
             let (x, y) = mouse_xy(lparam);
-            match hit_form_button(unsafe { &*state }, x, y) {
+            // 命中复选框行（整行可点）时切换状态并重绘。
+            let mut clicked_check = false;
+            for index in 0..state.slots.len() {
+                let Some(position) = check_slot(state, index) else {
+                    continue;
+                };
+                let Some(field) = state.fields.get(index).cloned() else {
+                    continue;
+                };
+                // 标签文字一并纳入点击范围，符合桌面端习惯。
+                let left = state
+                    .labels
+                    .get(index)
+                    .map(|(_, area)| area.left.min(field.left))
+                    .unwrap_or(field.left);
+                if x >= left && x <= field.right && y >= field.top && y <= field.bottom {
+                    if let Some(value) = state.checks.get_mut(position) {
+                        *value = !*value;
+                    }
+                    clicked_check = true;
+                    break;
+                }
+            }
+            if clicked_check {
+                unsafe {
+                    InvalidateRect(hwnd, ptr::null(), 0);
+                }
+                return 0;
+            }
+            match hit_form_button(state, x, y) {
                 Some(0) => unsafe { commit_dialog(hwnd) },
                 Some(_) => unsafe {
                     DestroyWindow(hwnd);

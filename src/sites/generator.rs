@@ -1,4 +1,4 @@
-﻿//! 生成 RT 管理的 Nginx 虚拟主机配置。
+//! 生成 RT 管理的 Nginx 虚拟主机配置。
 //!
 //! 站点配置统一放在 `<nginx 根目录>/conf/vhosts/<域名>.conf`：
 //! - 启用时写入 `.conf`，停用时改名为 `.conf.bak`；
@@ -153,7 +153,13 @@ pub fn render(site: &Site, php_port: Option<u16>, fastcgi_params: &str) -> Strin
     text.push_str("，请勿手工修改。\n");
     text.push_str(&format!("# 网站：{}（{}）\n", site.name, site.domain));
     text.push_str("server {\n");
-    text.push_str(&format!("    listen 127.0.0.1:{};\n", site.http_port));
+    // 默认只绑定本机；勾选「允许局域网访问」时监听 0.0.0.0，由用户在防火墙中放行端口。
+    let listen_addr = if site.lan_enabled {
+        "0.0.0.0"
+    } else {
+        "127.0.0.1"
+    };
+    text.push_str(&format!("    listen {listen_addr}:{};\n", site.http_port));
     text.push_str(&format!("    server_name {};\n\n", site.domain));
     text.push_str(&format!("    root {};\n", to_nginx_path(&site.root)));
     text.push_str(&format!("    index {index};\n\n"));
@@ -206,6 +212,7 @@ mod tests {
             access_log: String::new(),
             error_log: String::new(),
             config_file: String::new(),
+            lan_enabled: false,
             created_at: String::new(),
             updated_at: String::new(),
             https_enabled: false,
@@ -252,6 +259,15 @@ mod tests {
         assert!(text.contains("listen 127.0.0.1:8088;"));
         assert!(text.contains("root \"D:/RT/www/site a\";"));
         assert!(text.contains("logs/rt-site-a.test-access.log"));
+    }
+
+    #[test]
+    fn lan_site_listens_on_all_interfaces() {
+        let mut site = site(Some("php-83"));
+        site.lan_enabled = true;
+        let text = render(&site, Some(9001), "conf/fastcgi_params");
+        assert!(text.contains("listen 0.0.0.0:8088;"));
+        assert!(!text.contains("listen 127.0.0.1:8088;"));
     }
 
     #[test]

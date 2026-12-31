@@ -82,6 +82,7 @@ mod tests {
             access_log: String::new(),
             error_log: String::new(),
             config_file: String::new(),
+            lan_enabled: false,
             created_at: "2026-01-01 00:00:00".to_string(),
             updated_at: "2026-01-01 00:00:00".to_string(),
             https_enabled: false,

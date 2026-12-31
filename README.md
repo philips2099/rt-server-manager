@@ -3,7 +3,7 @@
 Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界面，不需要 Node.js、Electron 或 WebView，
 在同一个窗口里完成版本登记、网站配置、一键启停、日志查看与环境诊断。
 
-当前版本 **1.2.1** ｜ 更新记录见 [CHANGELOG.md](CHANGELOG.md)
+当前版本 **1.2.2** ｜ 更新记录见 [CHANGELOG.md](CHANGELOG.md)
 
 ![控制中心](docs/images/dashboard.png)
 
@@ -14,7 +14,9 @@ Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界�
 - **PHP 开箱可用**：登记 PHP 版本时自动补全 php.ini（扩展目录、时区、内存与上传限制、错误日志、上传/会话目录）并启用常用扩展，已有配置只补缺失项、不覆盖。
 - **配置分离**：站点配置写入 Nginx 的 `conf/vhosts/<域名>.conf`，不覆盖你手工维护的 `nginx.conf`（RT 只在登记版本时生成一次标准主配置）。
 - **停止可控**：一键停止 / 退出前先列出受影响的实例；Nginx 优先优雅停止，超时再快速停止。
-- **本地安全**：站点与 FastCGI 只监听 `127.0.0.1`；端口冲突只报告占用进程，不自动结束任何外部进程。
+- **域名可选可填**：编辑网站时域名既能从内置的 20 个本地域名里选，也能直接输入任意自定义域名；已被其他网站占用的域名不会出现在候选里。
+- **按站点开放局域网**：勾选「允许局域网访问」后该站点监听 `0.0.0.0`，同一局域网的其他设备可用 `http://<本机IP>:<端口>/` 访问；默认为关闭，只监听 `127.0.0.1`。
+- **本地安全**：站点与 FastCGI 默认只监听 `127.0.0.1`；端口冲突只报告占用进程，不自动结束任何外部进程；不会自动修改防火墙或 hosts。
 - **配置保护**：写配置前自动备份（仅在内容变化时），支持手动备份与恢复；解析失败不会覆盖原文件。
 - **原生性能**：Rust + Win32 GDI 自绘界面，单文件 `RtServerManager.exe`，无运行时依赖。
 
@@ -33,7 +35,7 @@ Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界�
 | 页面 | 能做什么 |
 | --- | --- |
 | 控制中心 | 服务状态 / 版本配置 / 站点统计三张卡片、运行日志、一键启动 / 停止 / 重启 |
-| 网站管理 | 添加网站（域名下拉选择、端口、根目录、绑定 PHP 版本）、启用 / 停用、打开站点与配置 |
+| 网站管理 | 添加网站（域名可选择或直接输入、端口、根目录、绑定 PHP 版本、允许局域网访问）、启用 / 停用、打开站点与配置 |
 | PHP 管理 | 登记 PHP 目录（自动检测版本、架构、线程模式）并自动初始化 php.ini、修改 FastCGI 端口、编辑常用配置、打开根目录 |
 | Nginx 管理 | 登记 Nginx 目录、设置默认版本、配置测试、重载、打开 nginx.conf / 日志目录 / 根目录 |
 | 日志中心 | RT 运行日志、PHP 错误日志（有文件才显示）、站点访问 / 错误日志；级别与关键字过滤、暂停、清空显示 |
@@ -54,7 +56,7 @@ Windows 本地 PHP + Nginx 环境管理工具。绿色便携、原生 Win32 界�
 1. 从 [Releases](https://github.com/philips2099/rt-server-manager/releases) 下载最新的 `RtServerManager.exe`。
 2. 放到一个可写目录（例如 `D:\RT`）后双击运行。首次运行会自动创建 `config\` 与 `logs\`。
 3. 「Nginx 管理」→ 添加 Nginx 目录；「PHP 管理」→ 添加 PHP 目录。RT 会检测版本并登记。
-4. 「网站管理」→ 添加网站：名称、域名、根目录、HTTP 端口、下拉选择 PHP 版本（也可选「纯静态」）→ 点「启用」。
+4. 「网站管理」→ 添加网站：名称、域名（可从下拉选择或直接输入）、根目录、HTTP 端口、下拉选择 PHP 版本（也可选「纯静态」），需要局域网访问时勾选「允许局域网访问」→ 点「启用」。
 5. 回「控制中心」点「一键启动」，浏览器访问 `http://localhost:端口/`。
 
 > 关闭窗口默认隐藏到托盘，双击托盘图标可恢复；托盘菜单也可以启动 / 停止 / 重启全部服务。
@@ -69,7 +71,7 @@ server_name <域名>;                     # 同一端口上按域名区分站点
 access_log logs/rt-<域名>-access.log;   # 日志中心里的站点日志来源
 ```
 
-以及界面显示的访问地址 `http://域名:端口/`。编辑网站时域名是下拉列表，内置 `localhost`、`web.test`、`app.test`、`site.test`、`api.test`、`dev.test`、`mgr.test`、`auth.test`、`static.test`、`img.test`、`admin.test`、`blog.test`、`crm.test`、`erp.test`、`shop.test`、`cdn.test`、`sso.test`、`pay.test`、`queue.test`、`cache.test`，已被其他网站占用的域名不会出现在列表中。**RT 不会修改 hosts 文件**，能否用域名访问取决于系统能否把它解析到本机：
+以及界面显示的访问地址 `http://域名:端口/`。编辑网站时域名是一个「可选择 + 可输入」的下拉框：内置 `localhost`、`web.test`、`app.test`、`site.test`、`api.test`、`dev.test`、`mgr.test`、`auth.test`、`static.test`、`img.test`、`admin.test`、`blog.test`、`crm.test`、`erp.test`、`shop.test`、`cdn.test`、`sso.test`、`pay.test`、`queue.test`、`cache.test`，已被其他网站占用的域名不会出现在列表中；也可以直接输入任意自定义域名。**RT 不会修改 hosts 文件**，能否用域名访问取决于系统能否把它解析到本机：
 
 - 只有一个网站、端口 80：域名直接填 `localhost`，访问 `http://localhost/`，不需要改 hosts。
 - 同一端口放多个网站：给每个站点填不同域名（推荐 `.test` 后缀，如 `myweb.test`），再手动添加 hosts 记录（需管理员权限）：
@@ -84,7 +86,17 @@ access_log logs/rt-<域名>-access.log;   # 日志中心里的站点日志来源
   保存后执行 `ipconfig /flushdns`，再访问 `http://myweb.test/`。
 
 - 不建议使用 `.dev`（浏览器强制 HTTPS）与 `.local`（部分系统走 mDNS）。
-- 站点只监听 `127.0.0.1`，因此**只有本机能访问**，这是本地开发工具的定位。
+
+## 局域网访问
+
+默认每个站点只监听 `127.0.0.1`，只有本机能访问。需要让同一局域网的其他设备访问时：
+
+1. 「网站管理」→ 选中网站 →「编辑」→ 勾选「允许局域网访问」→ 确定。
+2. RT 会把该站点的 `listen` 改为 `0.0.0.0:<端口>`，并重新执行 `nginx -t` 与重载；网站管理页会显示本机地址与局域网地址两条。
+3. 在 Windows 防火墙放行该 TCP 端口（首次开启时状态栏与运行日志会提示端口号，RT **不会**自动添加防火墙规则）。
+4. 局域网设备访问 `http://<本机IP>:<端口>/`；用域名访问则需在**对方机器**的 hosts 里加上本机 IP 与域名。
+
+PHP FastCGI 始终保持只监听 `127.0.0.1`，浏览器不会直连 PHP；取消勾选即恢复只监听本机。开放到不可信网络前请确认站点里没有调试页面、phpMyAdmin 之类的入口。
 
 ## 目录与数据
 
@@ -151,15 +163,15 @@ cargo build --release
 推送 `v*` 形式的标签后，GitHub Actions 会自动构建 `RtServerManager.exe` 并创建 Release，更新记录取自本仓库的 `CHANGELOG.md`：
 
 ```powershell
-git tag -a v1.2.1 -m "RT Server Manager 1.2.1"
-git push origin v1.2.1
+git tag -a v1.2.2 -m "RT Server Manager 1.2.2"
+git push origin v1.2.2
 ```
 
 也可以在 Actions 页面手动运行「发布」工作流，填写已有标签补发 Release。
 
 ## 更新记录
 
-见 [CHANGELOG.md](CHANGELOG.md)，当前版本 **1.2.1**。
+见 [CHANGELOG.md](CHANGELOG.md)，当前版本 **1.2.2**。
 
 ## 作者
 

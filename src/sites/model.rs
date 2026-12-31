@@ -31,6 +31,8 @@ pub struct Site {
     #[serde(default)]
     pub config_file: String,
     #[serde(default)]
+    pub lan_enabled: bool,
+    #[serde(default)]
     pub created_at: String,
     #[serde(default)]
     pub updated_at: String,
@@ -66,6 +68,7 @@ mod tests {
             access_log: "logs/rt-site-a-test-access.log".to_string(),
             error_log: "logs/rt-site-a-test-error.log".to_string(),
             config_file: String::new(),
+            lan_enabled: false,
             created_at: "2026-01-01 00:00:00".to_string(),
             updated_at: "2026-01-01 00:00:00".to_string(),
             https_enabled: false,
